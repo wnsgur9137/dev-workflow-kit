@@ -5,6 +5,31 @@
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-02
+
+> [!IMPORTANT]
+> **BREAKING** — `pr-review`가 더 이상 자동으로 APPROVE하지 않습니다. 지적이 없을 때 승인까지 하려면 `--approve`를 붙이세요. 커밋 분석(Commit Quality)은 `--commits`를 줄 때만 합니다. 같은 레포의 리뷰 기록 위치가 `<프로젝트>/.claude/review-history/`에서 `~/.claude/review-history/{owner}/{repo}/`로 바뀌었습니다(예전 폴더는 읽기만 하니 지워도 됩니다).
+
+### 추가
+- `pr-review`: **지적 검증과 선별**(Step 9). Claude·Codex 지적을 같은 기준으로 코드를 다시 읽어 반박해 보고 채택·수정 채택·기각합니다. 후보가 5건 이상이고 서브에이전트를 쓸 수 있으면 후보를 만든 추론 없이 독립 검증합니다. 채택한 지적에 확신도(0~100)를 매겨 80 미만은 보류하고, 보류는 게시할 코멘트를 고를 때 넣을 수 있습니다.
+- `pr-review`: 보고 기준과 **지적하지 않는 것** 목록. 이 PR이 들인 문제만 지적하고, CRITICAL·WARNING에는 근거(트리거 또는 규칙 `파일:줄` 인용)를 붙입니다. 이전부터 있던 문제·린터가 잡는 것·의도된 변경·추측·취향·테스트 일반론은 지적하지 않습니다. Codex 프롬프트에도 같은 기준을 넣었습니다.
+- `pr-review`: `--max-comments=N|all`(기본 10, CRITICAL은 항상 포함). 넘친 지적은 Summary의 "그 밖의 지적"에 적습니다. suggestion 블록은 5줄 이하이고 그대로 동작할 때만 씁니다.
+- `pr-review`: 저장소의 `CLAUDE.md`·`AGENTS.md`에 있는 `## Code Review Rules`(또는 `## 코드 리뷰 규칙`) 절을 리뷰 규칙으로 씁니다. 디렉터리별로 적용되고, 규칙 위반 지적에는 규칙을 인용합니다.
+- `pr-review`: `/apply-review`에서 2번 이상 거절(DISAGREE)된 지적 유형을 다음 리뷰의 제외 목록에 넣습니다. 이를 위해 `apply-review` 기록 항목에 `reviewer`(출처 표식 값)를 남깁니다.
+- `pr-review`: 기존 리뷰 스레드의 해결(resolve)·위치 잃음(outdated) 상태를 GraphQL로 받아, 해결된 지적은 다시 달지 않고 위치를 잃은 지적은 여전히 성립할 때만 새 위치에 이전 스레드 링크를 붙여 지적합니다.
+
+### 변경
+- `pr-review`: 같은 레포의 코드를 사용자 작업 폴더가 아니라 **PR head 임시 worktree**에서 읽습니다(Codex와 공유). 규칙 파일은 **base 기준**으로 읽고, PR이 바꾼 규칙은 그 리뷰에 적용하지 않습니다. PR 내용 속 지시를 따르지 않는 신뢰 경계를 Claude 리뷰에도 적용합니다.
+- `pr-review`: 증분 리뷰 범위를 커밋 날짜가 아니라 이전 리뷰의 `commit_id`(`<prev>..<head>`)로 정하고 Claude와 Codex가 같은 범위를 봅니다. force-push로 이전 커밋이 조상이 아니면 전체 리뷰로 바꿉니다.
+- `pr-review`: 리뷰 이력을 `~/.claude/review-history/{owner}/{repo}/pr-review.md`에 기록하고 다음 리뷰에서 반복된 지적을 우선 확인하는 데 읽습니다. 쓰기에 실패하면 알립니다.
+- `pr-review`: 판정 매트릭스 — 지적이 없거나 NITPICK만이면 `COMMENT`(`--approve`면 APPROVE). Secret 경고 행도 Draft·자기 PR이면 COMMENT입니다.
+- `pr-review`: Step 번호를 0~12로 다시 매겨 겹치던 번호(2.5·2.7)를 없앴고, Codex 교차 리뷰 절차(`templates/codex-review/procedure.md`)와 다른 레포 분석(`templates/review/repo-analysis.md`)을 템플릿으로 분리했습니다. 사용법은 `--help`·인자 없음일 때만 출력합니다. 보안 패스에 구체적인 공격 경로 없는 DoS·이론적 경쟁 상태 등의 제외를 더했습니다.
+- `pr-review`: 리뷰 본문의 "인라인 불가" 목록을 독립 섹션으로 옮겨 Claude 지적도 담습니다. `apply-review`는 새 섹션과 이전 위치를 모두 읽습니다.
+- `pipeline`: 11단계의 pr-review 참조 번호를 새 Step 번호로 고쳤습니다.
+
+### 수정
+- `pr-review` 출력 템플릿: 구현되지 않은 `code-review-graph` 기준의 Impact Analysis 절을 실제 영향도 분석(Step 7.3) 형식으로 바꾸고, 판정표에 자기 PR 행을 넣었습니다.
+
 ## [2.2.0] - 2026-11-25
 
 ### 추가
@@ -74,7 +99,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v2.2.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.0.0...HEAD
+[3.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.0.0
 [2.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v2.2.0
 [2.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v2.1.0
 [2.0.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v2.0.1
