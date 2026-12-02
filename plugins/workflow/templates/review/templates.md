@@ -24,7 +24,9 @@ Example: /pr-review https://github.com/owner/repo/pull/123
   --focus=항목,...    지정 카테고리만 집중 리뷰 (예: security,performance,memory)
   --skip=항목,...     지정 severity/카테고리 건너뛰기 (예: nitpick,style)
   --max-comments=N   SUGGESTION 이하 코멘트 상한 (기본 10, 제한 없음은 all. CRITICAL·WARNING은 항상 게시)
-  --approve          승인할 수 있는 판정이면 묻지 않고 APPROVE (없으면 게시 확인 때 APPROVE·COMMENT 중 선택)
+  --no-suggest       개선 제안 없이 결함만 리뷰
+  --max-suggestions=N 개선 제안 상한 (기본 5, 판정에 넣지 않음)
+  --approve          승인할 수 있는 판정이면 APPROVE로 미리 정함 (없으면 게시 확인 때 APPROVE·COMMENT 중 선택. 게시 여부는 항상 확인)
   --commits          커밋 분석(스쿼시·WIP 커밋 등)을 Summary에 추가
   --no-codex         Codex 교차 리뷰를 끄고 Claude 리뷰만 합니다
   --help             이 도움말을 표시합니다
@@ -36,7 +38,7 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 4. 보안 스캔 (Secret/Code/Dependabot alerts, 동시 조회)
 5. 변경 파일 확장자로 PR 타입 감지 (iOS/Android/FrontEnd/BackEnd)
 6. Codex 교차 리뷰를 백그라운드로 시작 (PR 코드·diff가 OpenAI로 전송됩니다)
-7. 타입별 기준으로 Claude 리뷰 + 보안 민감 변경이면 보안 패스 + 영향도
+7. 타입별 기준으로 Claude 리뷰 + 보안 민감 변경이면 보안 패스 + 영향도 → 그다음 개선 제안(후순위)
 8. Codex 결과 받기 (사용량 제한·미설치 등이면 생략)
 9. 모든 지적을 코드로 다시 확인해 검증 → 확신도 80 미만 보류 → 중복 정리 → 상한 적용
 10. 리뷰 결과 CLI 출력 → 사용자 확인 후 PR에 인라인 코멘트 게시
@@ -45,7 +47,7 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 -- Severity Levels --
   🚨 CRITICAL  : 가정 없이 성립하는 버그·보안·데이터 손실 (머지 전 반드시 수정)
   ⚠️ WARNING   : 특정 조건에서 실제로 문제가 되는 결함·성능 문제
-  💡 SUGGESTION: 구체적인 이득이 있는 개선
+  💡 SUGGESTION: 구체적인 이득이 있는 개선 (`개선 -` 카테고리는 후순위 개선 제안, 판정 제외)
   ❓ QUESTION  : 작성자에게 확인 필요
   🔹 NITPICK   : 사소한 것 (저장소 규칙이 요구할 때만)
 
@@ -53,8 +55,9 @@ Example: /pr-review https://github.com/owner/repo/pull/123
   🔒 PR 변경 파일·본문의 Secret alert → REQUEST_CHANGES
   🚨 CRITICAL >= 1                  → REQUEST_CHANGES
   ⚠️ WARNING >= 3 (strict는 >= 2)   → REQUEST_CHANGES
-  그 밖에 지적이 있음                 → COMMENT
-  지적 없음 / 🔹 NITPICK만           → 게시 확인 때 APPROVE·COMMENT 선택 (--approve면 APPROVE)
+  그 밖에 결함 지적이 있음            → COMMENT
+  결함 없음 / 🔹 NITPICK만           → 게시 확인 때 APPROVE·COMMENT 선택 (--approve면 APPROVE)
+  (개선 제안은 판정에 넣지 않음)
   Draft PR · 자기 PR                 → COMMENT (위 모든 행보다 우선)
 
 ========================
@@ -98,6 +101,11 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 
 ...
 
+--- 개선 제안 (판정 제외) ---
+📁 {file_path}:{line}
+  [💡 SUGGESTION] 개선 - {세부} · {출처} · 확신도 {score}
+  {무엇이 왜 나아지는지}
+
 --- 게시하지 않는 지적 ---
 ⏸ 보류(확신 부족): {file:line} [{severity}] {요약} · 확신도 {score}
 ➕ 상한 초과: {file:line} [{severity}] {요약}
@@ -105,7 +113,7 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 
 --- 판정 ---
 {verdict}: {판정 근거}
-🚨 {critical} / ⚠️ {warning} / 💡 {suggestion} / ❓ {question} / 🔹 {nitpick}
+🚨 {critical} / ⚠️ {warning} / 💡 {suggestion} (개선 제안 {improve}) / ❓ {question} / 🔹 {nitpick}
 🧪 검증: 후보 {N} → 채택 {a} · 기각 {r} · 보류 {h} · 기존 중복 {d}
 🔐 Security Pass: 실행됨 (대상 파일 {count}) | 생략({해당 변경 없음 | --skip | --focus})
 🤖 Codex: 지적 {N} → 채택 {a} (Claude와 겹침 {m}) · 기각 {r} · 기존 중복 {d} · 옵션 제외 {f} | 생략({사유})
@@ -121,6 +129,7 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 {description — 한 문단}
 
 근거: {트리거: 어떤 입력·상태에서 무엇이 잘못되는지 | 규칙: `파일:줄` "문장"}   ← CRITICAL·WARNING만
+나아지는 점: {무엇이 왜 나아지는지}   ← 개선 제안만 (카테고리 `개선 - <세부>`)
 
 {suggestion if applicable - see below}
 
@@ -175,6 +184,7 @@ guard let first = items.first else { return }
 **Binary Files Skipped**: {count} (if any)
 **Comments**: 🚨 {critical} critical, ⚠️ {warning} warnings, 💡 {suggestion} suggestions, ❓ {question} questions, 🔹 {nitpick} nitpicks
 **Verdict**: {APPROVE / COMMENT / REQUEST_CHANGES} - {판정 근거 한줄}
+**Improvements**: {개선 제안 수} (💡 suggestions에 포함, 판정 제외)
 
 ### Verdict Matrix
 | 조건 | 판정 |
@@ -182,8 +192,8 @@ guard let first = items.first else { return }
 | 🔒 PR 변경 파일·본문의 Secret alert | REQUEST_CHANGES |
 | 🚨 CRITICAL >= 1 | REQUEST_CHANGES |
 | ⚠️ WARNING >= 3 (normal) / >= 2 (strict) | REQUEST_CHANGES |
-| 그 밖에 지적이 있음 | COMMENT |
-| 지적 없음 / 🔹 NITPICK만 | 게시 확인에서 고른 APPROVE 또는 COMMENT (`--approve`면 APPROVE) |
+| 그 밖에 결함 지적이 있음 | COMMENT |
+| 결함 없음 / 🔹 NITPICK만 (개선 제안은 판정 제외) | 게시 확인에서 고른 APPROVE 또는 COMMENT (`--approve`면 APPROVE) |
 | Draft PR · 자기 PR | COMMENT (위 모든 행보다 우선) |
 
 > 이 PR의 판정: **{verdict}** — {판정에 해당하는 조건 설명} {자기 PR·Draft로 바뀌었으면 "(원래 판정: {원래})"}

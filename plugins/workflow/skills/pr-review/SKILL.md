@@ -1,7 +1,7 @@
 ---
 name: pr-review
-description: PR을 플랫폼별 기준으로 코드 리뷰하고, 지적을 검증·선별한 뒤 확인을 받아 GitHub 인라인 코멘트로 게시합니다.
-argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...] [--max-comments=N|all] [--approve] [--commits] [--no-codex] [--help]"
+description: PR을 플랫폼별 기준으로 코드 리뷰합니다. 결함을 먼저 찾고 개선 제안은 후순위로 덧붙이며, 지적을 검증·선별한 뒤 확인을 받아 GitHub 인라인 코멘트로 게시합니다.
+argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...] [--max-comments=N|all] [--no-suggest] [--max-suggestions=N] [--approve] [--commits] [--no-codex] [--help]"
 ---
 
 # PR Review Command
@@ -17,7 +17,7 @@ GitHub 작업은 `gh` CLI로 한다(`gh auth status`로 인증 확인). `gh`를 
 
 PR URL or Number: $ARGUMENTS
 
-You are a senior code reviewer. 목표는 **적게, 확실하게** 지적하는 것입니다. 지적 하나하나가 작성자의 시간을 쓰므로, 코드로 확인했고 이 PR이 만든 문제만 남깁니다. 지적이 0건인 리뷰도 정상 결과입니다.
+You are a senior code reviewer. 목표는 **결함을 적게, 확실하게** 지적하는 것입니다. 지적 하나하나가 작성자의 시간을 쓰므로, 코드로 확인했고 이 PR이 만든 문제만 남깁니다. 결함이 0건인 리뷰도 정상 결과입니다. 그다음 **후순위로**, 바뀐 코드를 더 낫게 만들 개선 제안을 몇 개만 덧붙입니다(Step 7.4). 개선 제안은 판정에 넣지 않습니다.
 
 ## 단계 한눈에
 
@@ -30,7 +30,7 @@ You are a senior code reviewer. 목표는 **적게, 확실하게** 지적하는 
 | 4 | 보안 경고 스캔 |
 | 5 | PR 타입 감지 |
 | 6 | Codex 교차 리뷰 시작 (백그라운드) |
-| 7 | Claude 리뷰: 기준과 보고 기준·보안 패스·영향도 |
+| 7 | Claude 리뷰: 기준과 보고 기준·보안 패스·영향도·개선 제안(후순위) |
 | 8 | Codex 결과 받기 |
 | 9 | 지적 검증과 선별: 검증·확신도·중복·상한 |
 | 10 | CLI 출력 → 확인 → 게시 |
@@ -69,11 +69,13 @@ You are a senior code reviewer. 목표는 **적게, 확실하게** 지적하는 
 | `--focus=X,Y` | 변경 없음 | 지정 카테고리만 리뷰 (나머지 건너뜀) |
 | `--skip=X,Y` | 변경 없음 | 지정 severity·카테고리 건너뜀 |
 | `--max-comments=N\|all` | 변경 없음 | SUGGESTION 이하 코멘트 상한. 기본 10, CRITICAL·WARNING은 항상 게시 (Step 9.4) |
-| `--approve` | 승인할 수 있는 판정이면 묻지 않고 APPROVE | 없으면 Step 10.2에서 APPROVE·COMMENT 중 고름 |
+| `--no-suggest` | 변경 없음 | 개선 제안(Step 7.4)을 내지 않고 결함만 리뷰 |
+| `--max-suggestions=N` | 변경 없음 | 개선 제안 상한. 기본 5 (Step 9.4) |
+| `--approve` | 승인할 수 있는 판정이면 APPROVE로 미리 정함 | 없으면 Step 10.2에서 APPROVE·COMMENT 중 고름. 어느 쪽이든 게시 여부 확인은 그대로 남음 |
 | `--commits` | 변경 없음 | 커밋 분석(Step 2.6)을 켜서 Summary에 "Commit Quality" 추가 |
 | `--no-codex` | Codex 지적이 판정에 들어가지 않음 | Step 6·8의 Codex 교차 리뷰를 건너뜀 (Summary에 `생략(--no-codex)`) |
 
-`--mode`·`--focus`·`--skip`은 Codex 지적에도 똑같이 적용합니다.
+`--mode`·`--focus`·`--skip`·`--no-suggest`는 Codex 지적에도 똑같이 적용합니다.
 
 ## Mandatory User Interaction Policy
 
@@ -380,7 +382,7 @@ wait $p1; echo $? >"$T/secret.rc"; wait $p2; echo $? >"$T/code.rc"; wait $p3; ec
 - 저장소에 설정된 린터·포매터·타입 검사·CI가 잡는 문제, lint-ignore 등으로 의도적으로 끈 규칙
 - PR 설명·커밋·연결 이슈에 목적이 적힌 의도된 동작 변경
 - 트리거를 댈 수 없는 추측("~일 수도 있습니다"), 읽지 못한 코드에 대한 추측
-- 취향: 이름, 사소한 구조 변경, 주석·docstring 누락 (저장소 규칙이 요구하면 예외)
+- 취향: 이름, 사소한 구조 변경, 주석·docstring 누락 (저장소 규칙이 요구하면 예외. 바뀐 코드의 구조·가독성 개선은 결함이 아니라 Step 7.4의 개선 제안으로 따로 다룹니다)
 - 깨질 경로를 짚지 못하는 "테스트를 추가하세요" 같은 일반론
 - 작성자가 이 PR에서 고칠 수 없는 문제 (외부 시스템·다른 팀 코드)
 - Step 3.2 규칙의 "지적하지 않을 것", Step 3.4 캐시의 "도구가 이미 검증하는 항목", Step 3.5의 거절된 유형
@@ -434,6 +436,26 @@ Summary의 `Security Pass` 줄에 실행 여부와 근거(대상 파일 수, 걸
 
 **worktree가 없을 때 (`gh` 활용):** `gh search code "<함수/클래스명>" --repo {o}/{r} --json path,url`로 참조를 찾습니다. 검색은 기본 브랜치만 색인하므로, 결과로 깨짐을 확신할 수 없으면 QUESTION으로만 남깁니다.
 
+### 7.4 개선 제안 (후순위)
+
+`--no-suggest`면 건너뜁니다. 7.1~7.3의 결함 리뷰를 마친 뒤, **바뀐 줄**을 대상으로 동작은 맞지만 더 나아질 수 있는 점을 찾습니다. 결함 찾기에 쓸 주의를 빼앗지 않도록 반드시 결함 리뷰 뒤에 합니다.
+
+**제안하는 것:**
+- 같은 동작을 더 단순하거나 읽기 쉽게 쓰는 구조 (불필요한 분기·중첩, 긴 함수의 분리)
+- 중복 코드, 저장소에 이미 있는 유틸·컴포넌트·API를 쓸 수 있는 곳
+- 의미를 오해하게 만드는 이름 (취향 차이 수준은 제외)
+- 테스트하기 쉬운 구조 (의존성 주입, 부수 효과 분리)
+- 플랫폼·언어 관용구 (Swift·Kotlin·TypeScript·React 등의 더 알맞은 표준 API)
+- 저장소의 기존 패턴과 다른 작성 방식
+
+**기준:**
+- 바뀐 줄에 대한 것만 제안합니다. 바뀌지 않은 주변 코드의 개선은 제안하지 않습니다.
+- 무엇이 **왜** 나아지는지 한 줄로 설명할 수 있어야 합니다("더 깔끔합니다"만으로는 부족).
+- 7.1 제외 목록 중 "취향"만 풀고 나머지(린터가 잡는 것, 의도된 변경, 주석 누락, 테스트 일반론, 거절된 유형, 저장소 규칙의 "지적하지 않을 것")는 그대로 적용합니다.
+- 결함과 같은 위치·원인이면 결함 지적에 합치고 따로 만들지 않습니다.
+
+등급은 💡 SUGGESTION, 카테고리는 `개선 - <세부>`(예: `개선 - 중복 제거`)입니다. 후보에 **개선 제안**으로 표시해 두고, Step 9에서 결함과 같은 검증을 거칩니다. **개선 제안은 판정에 넣지 않습니다.**
+
 ## Step 8: Codex 결과 받기
 
 `${CLAUDE_PLUGIN_ROOT}/templates/codex-review/procedure.md`의 **결과 받기** 절을 따릅니다. 성공하면 등급을 변환하고 옵션을 적용한 지적을 출처 `Codex`로 **Step 9 검증 후보**에 넣습니다. 생략·실패하면 사유를 기록합니다. Step 6에서 생략했으면 건너뜁니다.
@@ -449,9 +471,9 @@ Step 4·7·8의 후보를 한데 모아 검증하고, 게시할 것을 고릅니
 | 확인 | 걸리면 |
 |---|---|
 | 위치·주장이 실제 코드와 맞는가 (이미 처리된 경로가 없는가) | DISAGREE |
-| 이 PR이 들인 문제인가 (7.1 보고 기준 1) | DISAGREE |
+| 이 PR이 들인 문제인가 (7.1 보고 기준 1). 개선 제안이면 바뀐 줄에 대한 것인가 | DISAGREE |
 | 근거가 성립하는가 — 트리거가 실제로 그 결과를 내는가, 인용한 규칙이 이 파일에 적용되는 범위인가 | DISAGREE 또는 PARTIAL |
-| 제외 목록(7.1)에 걸리는가 | DISAGREE |
+| 제외 목록(7.1, 개선 제안은 7.4의 기준)에 걸리는가 | DISAGREE |
 | 등급·설명·수정 방향이 맞는가 | PARTIAL |
 
 | 판정 | 처리 |
@@ -492,7 +514,8 @@ Step 4 보안 경고에서 만든 지적은 위치만 확인합니다.
 ### 9.4 상한과 수정 제안
 
 - **코멘트 상한**: SUGGESTION·QUESTION·NITPICK 코멘트는 기본 **10개**까지입니다(`--max-comments=N`, 제한 없음은 `all`). **CRITICAL·WARNING은 상한과 관계없이 모두 넣습니다** — 상한을 넘친 지적은 표식 없이 Summary로 가서 `/apply-review`가 수집하지 않는데, `/pipeline`은 CRITICAL·WARNING을 반영해야 병합하기 때문입니다. 상한 대상은 등급 → 확신도 순으로 고르고, 넘친 것은 "상한 초과"로 둡니다. 상한 초과는 Summary의 "그 밖의 지적"에 목록으로 적고, 사용자가 Step 10.2.1에서 골라 넣을 수 있습니다.
-- **`--mode=relaxed`**: CRITICAL이 아닌 지적은 인라인으로 달지 않고 Summary의 "그 밖의 지적"에 적습니다.
+- **개선 제안 상한**: 개선 제안은 위 상한과 따로 기본 **5개**까지입니다(`--max-suggestions=N`). 확신도 순으로 고르고, 넘친 것은 "상한 초과"로 둡니다. 결함 코멘트가 많을수록 작성자가 개선 제안까지 볼 여유가 줄어드므로, CRITICAL·WARNING이 5개 이상이면 개선 제안 상한을 절반(내림)으로 줄입니다.
+- **`--mode=relaxed`**: CRITICAL이 아닌 지적(개선 제안 포함)은 인라인으로 달지 않고 Summary의 "그 밖의 지적"에 적습니다.
 - **수정 제안(suggestion 블록)**: 바꿀 코드가 **5줄 이하이고 그대로 붙이면 동작할 때만** 씁니다. 그보다 크거나 다른 곳도 함께 고쳐야 하면 설명으로 씁니다.
 - Summary의 "그 밖의 지적"·"보류" 항목에는 출처 표식(`dwk:reviewer`)을 붙이지 않습니다 — 표식이 있으면 `/apply-review`가 반영 대상으로 수집합니다.
 
@@ -503,13 +526,14 @@ Step 4 보안 경고에서 만든 지적은 위치만 확인합니다.
 PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/templates/review/templates.md` > `review_result` 템플릿으로, 게시 후보를 등급 순서(🚨 CRITICAL → ⚠️ WARNING → 💡 SUGGESTION → ❓ QUESTION → 🔹 NITPICK)로 출력합니다.
 
 - 지적마다 출처(`Claude` · `Codex` · `Claude+Codex`)와 확신도를 표시합니다.
+- **개선 제안은 결함 뒤에 "개선 제안" 묶음으로 따로** 출력합니다.
 - 이어서 "보류(확신 부족)"·"상한 초과"·"기각" 목록을 한 줄씩 보여 줍니다.
-- 판정은 **채택한 지적 전체**(게시 후보 + 상한 초과 + relaxed로 Summary에만 적는 것)에 **현재 head에서 여전히 성립하는 미해결 기존 지적**(9.3의 Already flagged)을 더해 냅니다. 새로 게시하지 않는다고 판정에서 빼면, 이전에 지적한 CRITICAL이 그대로인데도 `--approve`로 승인할 수 있기 때문입니다. 보류는 사용자가 넣기 전에는 판정에 넣지 않습니다.
+- 판정은 **채택한 결함 지적 전체**(게시 후보 + 상한 초과 + relaxed로 Summary에만 적는 것. 개선 제안은 빼고)에 **현재 head에서 여전히 성립하는 미해결 기존 지적**(9.3의 Already flagged)을 더해 냅니다. 새로 게시하지 않는다고 판정에서 빼면, 이전에 지적한 CRITICAL이 그대로인데도 `--approve`로 승인할 수 있기 때문입니다. 보류는 사용자가 넣기 전에는 판정에 넣지 않습니다.
 - 끝에 검증 집계(`후보 N → 채택 a · 기각 r · 보류 h · 기존 중복 d`)와 Codex 교차 리뷰 결과 한 줄(실행했으면 `지적 N → 채택 a (Claude와 겹침 m) · 기각 r · 기존 중복 d · 옵션 제외 f`, 생략했으면 `생략(<사유>)`)을 붙입니다.
 
 ### 10.2 게시 여부 확인
 
-**승인할 수 있는 판정**인지 먼저 봅니다. 10.1의 판정 대상 지적이 없거나 🔹 NITPICK만 있고, Secret 경고가 없고, Draft PR도 자기 PR도 아니면 승인할 수 있는 판정입니다.
+**승인할 수 있는 판정**인지 먼저 봅니다. 10.1의 판정 대상 지적(개선 제안 제외)이 없거나 🔹 NITPICK만 있고, Secret 경고가 없고, Draft PR도 자기 PR도 아니면 승인할 수 있는 판정입니다. 개선 제안만 있는 PR도 승인할 수 있습니다.
 
 | 경우 | `AskUserQuestion` 선택지 |
 |---|---|
@@ -518,7 +542,7 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 | 승인할 수 있는 판정, `--approve` 있음 | 승인 여부는 묻지 않고 APPROVE로 정한 뒤 위 첫 줄의 세 가지를 묻습니다 |
 
 - **전체 코멘트 게시**·**APPROVE로 게시**·**COMMENT로 게시**: 게시 후보를 그대로 게시합니다. 뒤의 둘은 리뷰 `event`도 함께 정합니다.
-- **코멘트 선택 후 게시**: 게시할 코멘트를 개별 선택합니다(아래 10.2.1). 고른 뒤에도 승인할 수 있는 판정이고 `--approve`가 없으면 APPROVE·COMMENT를 한 번 더 묻습니다(보류·상한 초과를 넣어 판정이 바뀌었으면 묻지 않음).
+- **코멘트 선택 후 게시**: 게시할 코멘트를 개별 선택합니다(아래 10.2.1). **고를 항목(게시 후보·보류·상한 초과)이 하나도 없으면 이 선택지를 빼고** 나머지만 제시합니다. 고른 뒤에도 승인할 수 있는 판정이고 `--approve`가 없으면 APPROVE·COMMENT를 한 번 더 묻습니다(보류·상한 초과를 넣어 판정이 바뀌었으면 묻지 않음).
 - **코멘트 없이 종료**·**게시 없이 종료**: CLI 출력만으로 리뷰 종료 (PR에 아무것도 남기지 않음)
 
 승인을 묻는 질문의 설명에는 지적이 없다는 것이 무엇을 뜻하는지 판단할 수 있게 다음을 함께 적습니다(해당하는 것만).
@@ -527,7 +551,7 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 - 범위의 한계 — 증분 리뷰라 PR 전체를 다시 보지 않음, 다른 레포라 diff만 봄, worktree 없이 GitHub에서 읽음
 - Codex 교차 리뷰 생략 사유
 
-대화할 수 없는 실행(예: `codex exec`)에서는 실행 환경 블록대로 이 지점에서 멈추고, 승인할 수 있는 판정이라는 것과 위 내용을 보고합니다. 승인을 미리 정하려면 `--approve`를 씁니다.
+`--approve`는 **APPROVE로 낼지만** 미리 정합니다. 게시할지(전체·선택·종료)는 여전히 이 단계에서 묻습니다 — 플래그를 게시 동의로 보지 않습니다. 그래서 대화할 수 없는 실행(예: `codex exec`)은 `--approve` 유무와 관계없이 실행 환경 블록대로 이 지점에서 멈추고, 판정(승인할 수 있는지 포함)과 위 내용을 보고합니다.
 
 **10.2.1 코멘트 개별 선택:**
 
@@ -539,10 +563,10 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 **AskUserQuestion 제약 (options 최대 4개)에 따른 처리:**
 
 - 대상이 4개 이하: 각 코멘트를 개별 옵션으로 제시
-- 5개 이상: 그룹 단위로 제시합니다. 예: "🚨 CRITICAL 2건 모두 포함", "⚠️ WARNING 3건 모두 포함", "보류(확신 부족) 2건 포함", "상한 초과 4건 포함"
+- 5개 이상: 그룹 단위로 제시합니다. 예: "🚨 CRITICAL 2건 모두 포함", "⚠️ WARNING 3건 모두 포함", "💡 개선 제안 4건 포함", "보류(확신 부족) 2건 포함", "상한 초과 4건 포함"
   - 그룹 내 개별 제외가 필요하면 추가 `AskUserQuestion`으로 해당 그룹의 코멘트를 개별 나열
 
-선택되지 않은 게시 후보는 Summary의 "Excluded Comments"에 적습니다. 사용자가 넣은 보류·상한 초과 지적은 게시 대상으로 옮기고 판정에도 넣습니다.
+선택되지 않은 게시 후보는 Summary의 "Excluded Comments"에 적습니다. 사용자가 넣은 보류·상한 초과 지적은 게시 대상으로 옮기고, 결함이면 판정에도 넣습니다(개선 제안은 넣지 않음).
 
 **여기서 확정한 "게시할 지적" 목록을 인라인·파일 단위·리뷰 본문(Summary의 "인라인 불가") 게시에 똑같이 씁니다.** 제외된 지적에는 `dwk:reviewer` 표식을 붙이지 않습니다.
 
@@ -580,8 +604,8 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
      | PR 변경 파일·본문·코멘트에 위치한 Secret scanning alert (Step 4) | `REQUEST_CHANGES` |
      | 🚨 CRITICAL >= 1 | `REQUEST_CHANGES` |
      | 🚨 CRITICAL 0, ⚠️ WARNING >= 3 (strict는 >= 2, relaxed는 해당 없음) | `REQUEST_CHANGES` |
-     | 그 밖에 지적이 있음 (WARNING 1~2, SUGGESTION, QUESTION) | `COMMENT` |
-     | 지적 없음 또는 🔹 NITPICK만 | Step 10.2에서 고른 대로 `APPROVE` 또는 `COMMENT` (`--approve`면 `APPROVE`) |
+     | 그 밖에 결함 지적이 있음 (WARNING 1~2, SUGGESTION, QUESTION) | `COMMENT` |
+     | 결함 지적 없음 또는 🔹 NITPICK만 (개선 제안은 있어도 됨) | Step 10.2에서 고른 대로 `APPROVE` 또는 `COMMENT` (`--approve`면 `APPROVE`) |
      | Draft PR | `COMMENT` (APPROVE/REQUEST_CHANGES 금지) |
      | PR 작성자 = 현재 사용자 | `COMMENT` (GitHub가 자기 PR의 APPROVE/REQUEST_CHANGES를 422로 거부함). 원래 판정은 Summary에 적습니다 |
 
@@ -607,6 +631,7 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 `${CLAUDE_PLUGIN_ROOT}/templates/review/templates.md` > `comment_format` 템플릿을 따릅니다. 예시는 같은 파일의 `comment_example`입니다.
 
 - CRITICAL·WARNING은 본문에 **근거**(트리거 또는 규칙 인용)를 한 줄로 넣습니다.
+- 개선 제안은 카테고리를 `개선 - <세부>`로 쓰고, 무엇이 왜 나아지는지를 `comment_format`의 "나아지는 점" 줄에 넣습니다. 결함이 아님을 알 수 있게 합니다.
 - 한 문단으로 짧게 씁니다. 칭찬·과장·추측 표현("~일 수도")은 쓰지 않습니다.
 - 이전 스레드와 관계있으면(Step 9.3) 그 링크를 붙입니다.
 
