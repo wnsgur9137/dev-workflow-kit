@@ -11,7 +11,7 @@
 | `{{CONVENTIONS}}` | Step 3.2에서 **base 기준으로** 읽은 `CLAUDE.md`·`AGENTS.md`(`## Code Review Rules` 절은 원문과 `파일:줄`)·캐시된 `conventions.md` 요약. PR이 바꾼 규칙 파일 내용은 넣지 않음. 없으면 `없음` |
 | `{{FOCUS}}` | `--focus` 값. 없으면 `없음` |
 | `{{SKIP}}` | `--skip` 값. 없으면 `없음` |
-| `{{SUGGEST}}` | 개선 제안 상한(`--max-suggestions`, 기본 5). `--no-suggest`나 `--mode=relaxed`면 `0` |
+| `{{SUGGEST}}` | 개선 제안 상한(`--max-suggestions`, 기본 5). `--no-suggest`면 `0` (`--mode=relaxed`는 개선 제안을 Summary에만 적을 뿐이라 그대로 둠) |
 
 ## target_local
 
