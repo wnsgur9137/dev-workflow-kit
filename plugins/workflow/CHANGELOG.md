@@ -5,6 +5,9 @@
 
 ## [Unreleased]
 
+### 변경
+- `pr-review`: 승인할 수 있는 판정(지적 없음·NITPICK만, Secret 경고 없음, Draft·자기 PR 아님)이면 게시 확인(Step 10.2)에서 **APPROVE로 게시 / COMMENT로 게시**를 고릅니다. 질문에 보류 지적 수·리뷰하지 못한 파일 수·범위의 한계·Codex 생략 사유를 함께 보여 줍니다. 3.0.0에서는 `--approve` 없이는 승인할 수 없었습니다. `--approve`는 이제 이 질문 없이 APPROVE합니다.
+
 ## [3.0.0] - 2026-12-02
 
 > [!IMPORTANT]
