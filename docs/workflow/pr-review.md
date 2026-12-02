@@ -36,7 +36,7 @@ PR 번호(`32`, `#32`)만 넘기면 현재 폴더의 GitHub 저장소의 PR로 �
 | `--focus=항목,...` | 지정 카테고리만 집중 리뷰 (예: security,performance,memory) |
 | `--skip=항목,...` | 지정 severity/카테고리 건너뛰기 (예: nitpick,style) |
 | `--max-comments=N\|all` | SUGGESTION 이하 코멘트 상한 (기본 10). CRITICAL·WARNING은 항상 게시, 넘친 것은 Summary에 목록으로 ([지적 검증과 선별](#지적-검증과-선별)) |
-| `--approve` | 지적이 없거나 NITPICK만이면 APPROVE. 없으면 승인하지 않고 COMMENT |
+| `--approve` | 승인할 수 있는 판정이면 묻지 않고 APPROVE. 없으면 [게시 확인](#코멘트-선택-게시)에서 APPROVE·COMMENT 중 고름 |
 | `--commits` | 커밋 분석(스쿼시 권장·WIP 커밋 등)을 Summary에 추가 |
 | `--no-codex` | [Codex 교차 리뷰](#codex-교차-리뷰)를 끄고 Claude 리뷰만 수행 |
 | `--help` | `/pr-review` 도움말 표시 |
@@ -138,10 +138,10 @@ Claude 리뷰에 **Codex 리뷰를 더합니다.** Claude 리뷰를 대신하지
 | CRITICAL >= 1 | REQUEST_CHANGES |
 | WARNING >= 3 (normal) / >= 2 (strict) | REQUEST_CHANGES |
 | 그 밖에 지적이 있음 (WARNING 1~2, SUGGESTION, QUESTION) | COMMENT |
-| 지적 없음 / NITPICK만 | COMMENT (`--approve`면 APPROVE) |
+| 지적 없음 / NITPICK만 | 게시 확인에서 고른 APPROVE 또는 COMMENT (`--approve`면 APPROVE) |
 | Draft PR · 자기 PR | COMMENT (위 모든 행보다 우선) |
 
-자동 승인은 하지 않습니다. 승인은 사람이 책임지는 결정이므로 `--approve`로 명시했을 때만 합니다. 판정에는 검증을 통과한 지적과, 현재 코드에서 여전히 성립하는 미해결 기존 지적(다시 달지 않은 것)을 셉니다. 보류는 사용자가 게시하기로 고르기 전에는 세지 않습니다.
+APPROVE는 리뷰를 게시하는 사용자 계정의 승인으로 남고 브랜치 보호의 필수 승인을 채울 수 있어, 게시 확인에서 사용자가 고르게 합니다([코멘트 선택 게시](#코멘트-선택-게시)). 판정에는 검증을 통과한 지적과, 현재 코드에서 여전히 성립하는 미해결 기존 지적(다시 달지 않은 것)을 셉니다. 보류는 사용자가 게시하기로 고르기 전에는 세지 않습니다.
 
 ## 코멘트 선택 게시
 
@@ -152,6 +152,8 @@ Claude 리뷰에 **Codex 리뷰를 더합니다.** Claude 리뷰를 대신하지
 | **전체 코멘트 게시** | 모든 리뷰 코멘트를 그대로 PR에 게시 |
 | **코멘트 선택 후 게시** | 게시할 코멘트를 개별 선택 (체크박스) |
 | **코멘트 없이 종료** | CLI 출력만으로 리뷰 종료 |
+
+**승인할 수 있는 판정**(지적 없음 또는 NITPICK만, Secret 경고 없음, Draft·자기 PR 아님)이면 "전체 코멘트 게시" 대신 **APPROVE로 게시** / **COMMENT로 게시**를 고릅니다. 이때 질문에 보류(확신 부족) 지적 수, 리뷰하지 못한 파일 수, 범위의 한계(증분 리뷰·diff만 봄 등), Codex 생략 사유를 함께 보여 줘서 "지적 없음"이 얼마나 믿을 만한지 보고 고를 수 있습니다. `--approve`를 주면 묻지 않고 APPROVE합니다.
 
 "코멘트 선택 후 게시"를 선택하면:
 - 코멘트 4개 이하: 각 코멘트를 개별 체크박스로 선택
