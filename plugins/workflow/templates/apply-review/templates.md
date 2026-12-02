@@ -268,6 +268,7 @@ PR #{original_pr_number} 리뷰 피드백 반영
       "line": 42,
       "category": "CODE_CHANGE",
       "verdict": "AGREE",
+      "reviewer": "claude",
       "summary": "null check 추가"
     },
     {
@@ -276,6 +277,7 @@ PR #{original_pr_number} 리뷰 피드백 반영
       "line": 10,
       "category": "CODE_CHANGE",
       "verdict": "AGREE",
+      "reviewer": "codex",
       "summary": "리뷰 본문 '인라인 불가' 지적 반영"
     }
   ],
@@ -286,6 +288,7 @@ PR #{original_pr_number} 리뷰 피드백 반영
       "line": 15,
       "category": "STYLE",
       "verdict": "DISAGREE",
+      "reviewer": "claude",
       "summary": "네이밍 변경 제안"
     }
   ],
@@ -299,5 +302,7 @@ PR #{original_pr_number} 리뷰 피드백 반영
   ]
 }
 ```
+
+`reviewer`는 코멘트의 `dwk:reviewer` 표식 값(`claude`·`codex`·`claude+codex`)이고, 표식이 없는 코멘트(사람 리뷰어 등)는 `null`입니다. `/pr-review`가 반복해서 거절된 지적 유형을 다음 리뷰에서 빼는 데 씁니다. `summary`는 지적의 원인이 드러나게 한 줄로 씁니다(예: "네이밍 변경 제안", "빈 배열 처리 누락").
 
 `comment_id`는 인라인 코멘트면 숫자 ID, 리뷰 본문의 "인라인 불가" 지적이면 `review-{리뷰 id}#{item 번호}` 문자열입니다. 문자열을 숫자로 바꾸지 않습니다.
