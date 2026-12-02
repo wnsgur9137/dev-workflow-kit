@@ -46,7 +46,10 @@ API 키 환경 변수만 쓰는 환경에서는 `codex login status`가 실패�
 gh api "repos/{owner}/{repo}/compare/<시작>...<head>" -H "Accept: application/vnd.github.diff" > "<W>/pr.diff"
 ```
 
-`<시작>`은 전체 리뷰면 `<base_sha>`(세 점 비교는 merge base 이후의 변경, 즉 PR diff와 같음), 증분 리뷰면 `<prev>`입니다. 증분 범위가 유효한지는 Step 2.4에서 이미 확인했습니다. diff가 너무 커서 실패하면(406 등) `/pulls/N/files`의 `patch`로 모아 `<W>/pr.diff`를 만들고, 그것도 안 되면 `오류: 준비 실패 — diff가 너무 큼`으로 생략합니다.
+`<시작>`은 전체 리뷰면 `<base_sha>`(세 점 비교는 merge base 이후의 변경, 즉 PR diff와 같음), 증분 리뷰면 `<prev>`입니다. 증분 범위가 유효한지는 Step 2.4에서 이미 확인했습니다. diff가 너무 커서 실패하면(406 등):
+
+- 전체 리뷰: `/pulls/N/files`의 `patch`로 모아 `<W>/pr.diff`를 만들고, 받은 뒤 PR head가 `<head>`와 같은지 확인합니다. 다르거나 그것도 안 되면 `오류: 준비 실패 — diff가 너무 큼`으로 생략합니다.
+- 증분 리뷰: 대신 받지 않고 `오류: 준비 실패 — 증분 diff가 너무 큼`으로 생략합니다. `/pulls/N/files`는 `<prev>..<head>`가 아니라 PR 전체를 돌려주므로, 그대로 쓰면 증분 범위로 집계되는 결과에 이미 리뷰한 변경이 섞입니다.
 
 | 조건 | 생략 사유 |
 |---|---|

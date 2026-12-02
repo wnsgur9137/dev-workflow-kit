@@ -63,10 +63,10 @@ Generated: {YYYY-MM-DD}
 
 ## 3. 저장된 문서 참조
 
-`~/.claude/repo-cache/{owner}/{repo}/`의 문서를 읽어 리뷰에 씁니다. 문서가 없으면 사용자에게 알리고 다시 고르게 합니다. "지우고 새로 분석"은 그 폴더를 지운 뒤 2와 같이 진행합니다.
+`~/.claude/repo-cache/{owner}/{repo}/`의 문서를 읽어 리뷰의 참고 문맥으로 씁니다. 캐시는 다른 브랜치·시점의 base에서 만들어졌을 수 있으므로(`meta.json`의 base SHA), **`## Code Review Rules`와 "지적하지 않을 것"은 캐시에서 가져오지 않고 Step 3.2가 이번 PR의 base에서 새로 읽습니다.** 문서가 없으면 사용자에게 알리고 다시 고르게 합니다. "지우고 새로 분석"은 그 폴더를 지운 뒤 2와 같이 진행합니다.
 
 ## 쓰는 곳
 
-- `conventions.md`의 규칙과 `## Code Review Rules`: Step 3.2의 규칙으로 씁니다.
+- `conventions.md`의 컨벤션: Step 3.2의 규칙을 보충하는 참고 문맥으로 씁니다(`## Code Review Rules`는 Step 3.2가 base에서 직접 읽음).
 - `review-priorities.md`의 보안 민감 영역: Step 7.2 보안 패스의 실행 조건입니다.
-- "도구가 이미 검증하는 항목": Step 7.1의 제외 목록에 더합니다.
+- "도구가 이미 검증하는 항목": Step 7.1의 제외 목록에 더합니다. `meta.json`의 base SHA가 이번 PR의 base와 다르면 Step 3.3처럼 base에서 린터·CI 설정을 다시 확인합니다.

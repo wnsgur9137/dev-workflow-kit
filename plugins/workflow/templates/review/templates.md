@@ -23,7 +23,7 @@ Example: /pr-review https://github.com/owner/repo/pull/123
   --mode=relaxed     CRITICAL만 인라인, 나머지는 Summary에만 기록
   --focus=항목,...    지정 카테고리만 집중 리뷰 (예: security,performance,memory)
   --skip=항목,...     지정 severity/카테고리 건너뛰기 (예: nitpick,style)
-  --max-comments=N   인라인·파일 단위 코멘트 상한 (기본 10, 제한 없음은 all. CRITICAL은 항상 포함)
+  --max-comments=N   SUGGESTION 이하 코멘트 상한 (기본 10, 제한 없음은 all. CRITICAL·WARNING은 항상 게시)
   --approve          지적이 없거나 NITPICK만이면 APPROVE (없으면 승인하지 않고 COMMENT)
   --commits          커밋 분석(스쿼시·WIP 커밋 등)을 Summary에 추가
   --no-codex         Codex 교차 리뷰를 끄고 Claude 리뷰만 합니다

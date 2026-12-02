@@ -68,7 +68,7 @@ You are a senior code reviewer. 목표는 **적게, 확실하게** 지적하는 
 | `--mode=relaxed` | CRITICAL 있을 때만 REQUEST_CHANGES | CRITICAL만 인라인, 나머지는 Summary에 목록으로 |
 | `--focus=X,Y` | 변경 없음 | 지정 카테고리만 리뷰 (나머지 건너뜀) |
 | `--skip=X,Y` | 변경 없음 | 지정 severity·카테고리 건너뜀 |
-| `--max-comments=N\|all` | 변경 없음 | 인라인·파일 단위 코멘트 상한. 기본 10 (Step 9.4) |
+| `--max-comments=N\|all` | 변경 없음 | SUGGESTION 이하 코멘트 상한. 기본 10, CRITICAL·WARNING은 항상 게시 (Step 9.4) |
 | `--approve` | 게시할 지적이 없거나 NITPICK만이면 APPROVE | 없으면 APPROVE하지 않고 COMMENT |
 | `--commits` | 변경 없음 | 커밋 분석(Step 2.6)을 켜서 Summary에 "Commit Quality" 추가 |
 | `--no-codex` | Codex 지적이 판정에 들어가지 않음 | Step 6·8의 Codex 교차 리뷰를 건너뜀 (Summary에 `생략(--no-codex)`) |
@@ -112,7 +112,7 @@ You are a senior code reviewer. 목표는 **적게, 확실하게** 지적하는 
 - "GitHub API rate limit에 도달했습니다." 출력
 - 현재까지의 리뷰 결과를 Summary로 출력 후 중단
 
-**diff가 너무 큼 (`gh pr diff`가 HTTP 406)**: 파일 300개·약 2만 줄을 넘는 PR은 diff를 한 번에 받을 수 없습니다. Step 2.3의 `/pulls/N/files` 응답의 `patch` 필드로 파일별 diff를 모아 쓰고, `patch`가 없는(너무 큰) 파일은 Summary에 "diff 미제공으로 리뷰하지 못함"으로 적습니다.
+**diff가 너무 큼 (diff 요청이 HTTP 406)**: 파일 300개·약 2만 줄을 넘는 PR은 diff를 한 번에 받을 수 없습니다. Step 2.3의 `/pulls/N/files` 응답의 `patch` 필드로 파일별 diff를 모아 쓰고(head가 그대로인지 확인), `patch`가 없는(너무 큰) 파일은 Summary에 "diff 미제공으로 리뷰하지 못함"으로 적습니다.
 
 **네트워크 오류 / 타임아웃**:
 - "GitHub API 연결 오류. 네트워크를 확인하세요." 출력 후 중단
@@ -166,7 +166,11 @@ gh api "repos/{o}/{r}/pulls/N"
 ### 2.3 변경 파일과 diff
 
 - `gh api "repos/{o}/{r}/pulls/N/files" --paginate --jq '.[]'`로 변경 파일 목록 조회 (목록 조회는 이 문서 전체에서 `--paginate --jq '.[]'`로 받습니다. 항목이 한 줄에 하나씩(JSON) 나와 페이지 경계가 없습니다. `--paginate`만 쓰면 페이지마다 배열이 따로 나오고, `--slurp`는 페이지 배열의 배열을 돌려주므로 둘 다 그대로 세거나 거르면 30건을 넘을 때 틀립니다. 필드만 고를 때는 `--jq '.[] | {filename, status}'`처럼 씁니다)
-- `gh pr diff N -R {o}/{r}`로 전체 diff 조회
+- 전체 diff는 **2.1에서 고정한 SHA로** 받습니다. PR 번호로 받으면(`gh pr diff`) 그사이 push된 커밋이 섞여, worktree(3.1)·게시 `commit_id`와 다른 커밋의 diff를 보게 됩니다:
+  ```bash
+  gh api "repos/{o}/{r}/compare/<base_sha>...<head>" -H "Accept: application/vnd.github.diff"
+  ```
+  세 점 비교는 merge base 이후의 변경, 즉 PR diff와 같습니다. 너무 커서 실패하면(406 등) 위 `/pulls/N/files`의 `patch`를 쓰되, 받은 뒤 `gh api "repos/{o}/{r}/pulls/N" --jq .head.sha`가 `<head>`와 같은지 확인합니다. 다르면 2.1부터 다시 합니다
 
 ### 2.4 기존 리뷰·스레드와 재리뷰 범위
 
@@ -261,7 +265,7 @@ git worktree add --detach "<W>/tree" "<head>"
 
 1. **읽을 파일** — 저장소 루트와 변경 파일의 상위 디렉터리마다 `CLAUDE.md`·`AGENTS.md`를 base에서 읽습니다. 없는 파일은 넘어갑니다.
    - 같은 레포: `git show "<base_sha>:<dir>/CLAUDE.md"`
-   - 다른 레포: Step 3.4의 캐시(`conventions.md`)를 쓰고, 분석하지 않기로 했으면 루트의 두 파일만 `gh api "repos/{o}/{r}/contents/<path>?ref=<base_sha>" -H "Accept: application/vnd.github.raw"`로 읽습니다
+   - 다른 레포: `gh api "repos/{o}/{r}/contents/<path>?ref=<base_sha>" -H "Accept: application/vnd.github.raw"`로 읽습니다(404는 파일 없음). **캐시(Step 3.4)와 관계없이 매번 이번 PR의 `<base_sha>`에서 읽습니다** — 캐시는 다른 브랜치·시점의 base에서 만들어졌을 수 있습니다. 캐시는 컨벤션·구조 같은 참고 문맥으로만 씁니다
 2. **`## Code Review Rules` 절** — 위 파일에 `## Code Review Rules`(또는 `## 코드 리뷰 규칙`) 절이 있으면 다음 `## ` 제목 전까지를 이 저장소의 리뷰 규칙으로 씁니다(Codex의 `AGENTS.md` 리뷰 규칙과 같은 관례).
    - 적용 범위는 그 파일이 있는 디렉터리와 그 아래입니다. 여러 파일이 겹치면 모두 적용하고, 충돌하면 변경 파일에 더 가까운 파일을 따릅니다.
    - 규칙에 "지적하지 않을 것"이 있으면 Step 7.1의 제외 목록에 더합니다. 규칙이 등급을 정하면 그 등급을 따릅니다.
@@ -481,13 +485,13 @@ Step 4 보안 경고에서 만든 지적은 위치만 확인합니다.
 
   | 기존 지적의 상태 | 같은 위치·같은 원인의 새 지적 |
   |---|---|
-  | 열림(미해결)·최신 | 게시하지 않고 Summary에 "Already flagged by {reviewer}" |
+  | 열림(미해결)·최신 | 게시하지 않고 Summary에 "Already flagged by {reviewer}". 현재 head에서 여전히 성립하면 **판정에는 넣습니다**(Step 10.1) |
   | 해결됨(`isResolved`) | 게시하지 않습니다(누군가 판단을 마쳤습니다). 단 CRITICAL이고 현재 코드에서 여전히 성립하면 이전 스레드 링크를 붙여 다시 지적합니다 |
   | 위치를 잃음(`isOutdated`, 미해결) | 현재 코드에서 여전히 성립하면 새 위치에 지적하고 이전 스레드 링크를 붙입니다. 고쳐졌으면 게시하지 않습니다 |
 
 ### 9.4 상한과 수정 제안
 
-- **코멘트 상한**: 인라인·파일 단위 코멘트는 기본 **10개**까지입니다(`--max-comments=N`, 제한 없음은 `all`). CRITICAL은 상한과 관계없이 모두 넣습니다. 나머지는 등급 → 확신도 순으로 고르고, 넘친 것은 "상한 초과"로 둡니다. 상한 초과는 Summary의 "그 밖의 지적"에 목록으로 적고, 사용자가 Step 10.2.1에서 골라 넣을 수 있습니다.
+- **코멘트 상한**: SUGGESTION·QUESTION·NITPICK 코멘트는 기본 **10개**까지입니다(`--max-comments=N`, 제한 없음은 `all`). **CRITICAL·WARNING은 상한과 관계없이 모두 넣습니다** — 상한을 넘친 지적은 표식 없이 Summary로 가서 `/apply-review`가 수집하지 않는데, `/pipeline`은 CRITICAL·WARNING을 반영해야 병합하기 때문입니다. 상한 대상은 등급 → 확신도 순으로 고르고, 넘친 것은 "상한 초과"로 둡니다. 상한 초과는 Summary의 "그 밖의 지적"에 목록으로 적고, 사용자가 Step 10.2.1에서 골라 넣을 수 있습니다.
 - **`--mode=relaxed`**: CRITICAL이 아닌 지적은 인라인으로 달지 않고 Summary의 "그 밖의 지적"에 적습니다.
 - **수정 제안(suggestion 블록)**: 바꿀 코드가 **5줄 이하이고 그대로 붙이면 동작할 때만** 씁니다. 그보다 크거나 다른 곳도 함께 고쳐야 하면 설명으로 씁니다.
 - Summary의 "그 밖의 지적"·"보류" 항목에는 출처 표식(`dwk:reviewer`)을 붙이지 않습니다 — 표식이 있으면 `/apply-review`가 반영 대상으로 수집합니다.
@@ -500,7 +504,7 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 
 - 지적마다 출처(`Claude` · `Codex` · `Claude+Codex`)와 확신도를 표시합니다.
 - 이어서 "보류(확신 부족)"·"상한 초과"·"기각" 목록을 한 줄씩 보여 줍니다.
-- 판정은 **채택한 지적 전체**(게시 후보 + 상한 초과 + relaxed로 Summary에만 적는 것)로 냅니다. 보류는 사용자가 넣기 전에는 판정에 넣지 않습니다.
+- 판정은 **채택한 지적 전체**(게시 후보 + 상한 초과 + relaxed로 Summary에만 적는 것)에 **현재 head에서 여전히 성립하는 미해결 기존 지적**(9.3의 Already flagged)을 더해 냅니다. 새로 게시하지 않는다고 판정에서 빼면, 이전에 지적한 CRITICAL이 그대로인데도 `--approve`로 승인할 수 있기 때문입니다. 보류는 사용자가 넣기 전에는 판정에 넣지 않습니다.
 - 끝에 검증 집계(`후보 N → 채택 a · 기각 r · 보류 h · 기존 중복 d`)와 Codex 교차 리뷰 결과 한 줄(실행했으면 `지적 N → 채택 a (Claude와 겹침 m) · 기각 r · 기존 중복 d · 옵션 제외 f`, 생략했으면 `생략(<사유>)`)을 붙입니다.
 
 ### 10.2 게시 여부 확인
