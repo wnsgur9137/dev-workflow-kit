@@ -6,8 +6,10 @@
 
 ## usage_guide
 
+`--help`·인자 없음·대상 없음일 때만 출력합니다.
+
 ```
-=== PR Review Command ===
+=== /pr-review 도움말 ===
 
 Usage: /pr-review <PR_URL | PR_NUMBER> [options]
 Example: /pr-review https://github.com/owner/repo/pull/123
@@ -16,36 +18,44 @@ Example: /pr-review https://github.com/owner/repo/pull/123
          /pr-review https://github.com/owner/repo/pull/123 --focus=security --skip=nitpick
 
 -- Options --
-  --mode=strict    모든 severity 코멘트 생성, WARNING 2개 이상이면 REQUEST_CHANGES
-  --mode=normal    표준 판정 매트릭스 적용 (기본값)
-  --mode=relaxed   CRITICAL만 코멘트, 나머지는 Summary에만 기록
-  --focus=항목,...  지정 카테고리만 집중 리뷰 (예: security,performance,memory)
-  --skip=항목,...   지정 severity/카테고리 건너뛰기 (예: nitpick,style)
-  --no-codex       Codex 교차 리뷰를 끄고 Claude 리뷰만 합니다
-  --help           도움말을 표시합니다
+  --mode=strict      모든 severity 게시 후보, WARNING 2개 이상이면 REQUEST_CHANGES
+  --mode=normal      표준 판정 매트릭스 (기본값)
+  --mode=relaxed     CRITICAL만 인라인, 나머지는 Summary에만 기록
+  --focus=항목,...    지정 카테고리만 집중 리뷰 (예: security,performance,memory)
+  --skip=항목,...     지정 severity/카테고리 건너뛰기 (예: nitpick,style)
+  --max-comments=N   SUGGESTION 이하 코멘트 상한 (기본 10, 제한 없음은 all. CRITICAL·WARNING은 항상 게시)
+  --approve          지적이 없거나 NITPICK만이면 APPROVE (없으면 승인하지 않고 COMMENT)
+  --commits          커밋 분석(스쿼시·WIP 커밋 등)을 Summary에 추가
+  --no-codex         Codex 교차 리뷰를 끄고 Claude 리뷰만 합니다
+  --help             이 도움말을 표시합니다
 
 -- Review Process --
 1. PR URL·번호 파싱 + 상태 확인 (draft/merged/CI)
-2. `gh` CLI로 PR 정보를 수집합니다.
-3. 보안 스캔 (Secret/Code/Dependabot alerts, 동시 조회)
-4. 변경 파일 확장자로 PR 타입을 감지합니다.
-   - iOS (.swift, .m, .xib, .pbxproj ...)
-   - Android (.kt, .java, build.gradle ...)
-   - FrontEnd (.ts, .tsx, .vue, .css ...)
-   - BackEnd (.go, .py, .rs, Dockerfile ...)
-5. Codex 교차 리뷰를 백그라운드로 시작합니다. (PR 코드·diff가 OpenAI로 전송됩니다)
-6. 타입별 우선순위에 따라 코드를 리뷰합니다.
-7. 보안 민감 변경이 있으면 보안 관점 패스를 한 번 더 합니다.
-8. Codex 결과를 검증해 합칩니다. (사용량 제한·미설치 등이면 생략)
-9. GitHub PR에 라인별 인라인 코멘트를 생성합니다.
-10. 리뷰 결과를 기록합니다.
+2. `gh` CLI로 PR 정보·기존 리뷰 스레드(해결 상태 포함) 수집, 재리뷰면 증분 범위 결정
+3. 저장소 문맥: PR head 임시 worktree, base 기준 규칙(CLAUDE.md·AGENTS.md의 `## Code Review Rules`), 이전 리뷰·거절 이력
+4. 보안 스캔 (Secret/Code/Dependabot alerts, 동시 조회)
+5. 변경 파일 확장자로 PR 타입 감지 (iOS/Android/FrontEnd/BackEnd)
+6. Codex 교차 리뷰를 백그라운드로 시작 (PR 코드·diff가 OpenAI로 전송됩니다)
+7. 타입별 기준으로 Claude 리뷰 + 보안 민감 변경이면 보안 패스 + 영향도
+8. Codex 결과 받기 (사용량 제한·미설치 등이면 생략)
+9. 모든 지적을 코드로 다시 확인해 검증 → 확신도 80 미만 보류 → 중복 정리 → 상한 적용
+10. 리뷰 결과 CLI 출력 → 사용자 확인 후 PR에 인라인 코멘트 게시
+11. 리뷰 이력 기록
 
 -- Severity Levels --
-  🚨 CRITICAL  : 머지 전 반드시 수정 (버그, 보안, 데이터 손실)
-  ⚠️ WARNING   : 수정 권장 (성능, 코드 스멜)
-  💡 SUGGESTION: 개선 제안 (가독성, 베스트 프랙티스)
+  🚨 CRITICAL  : 가정 없이 성립하는 버그·보안·데이터 손실 (머지 전 반드시 수정)
+  ⚠️ WARNING   : 특정 조건에서 실제로 문제가 되는 결함·성능 문제
+  💡 SUGGESTION: 구체적인 이득이 있는 개선
   ❓ QUESTION  : 작성자에게 확인 필요
-  🔹 NITPICK   : 사소한 스타일 이슈
+  🔹 NITPICK   : 사소한 것 (저장소 규칙이 요구할 때만)
+
+-- Verdict Matrix --
+  🔒 PR 변경 파일·본문의 Secret alert → REQUEST_CHANGES
+  🚨 CRITICAL >= 1                  → REQUEST_CHANGES
+  ⚠️ WARNING >= 3 (strict는 >= 2)   → REQUEST_CHANGES
+  그 밖에 지적이 있음                 → COMMENT
+  지적 없음 / 🔹 NITPICK만           → COMMENT (--approve면 APPROVE)
+  Draft PR · 자기 PR                 → COMMENT (위 모든 행보다 우선)
 
 ========================
 ```
@@ -67,7 +77,8 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 {body를 3줄 이내로 요약. body가 없으면 "설명 없음"}
 
 🔗 관련 이슈: {linked_issues 또는 "없음"}
-👀 기존 리뷰: {existing_reviews 요약 또는 "없음"}
+👀 기존 리뷰: {existing_reviews 요약 또는 "없음"} (스레드 열림 {open} · 해결됨 {resolved} · 위치 잃음 {outdated})
+🔎 리뷰 범위: {전체 | 증분 <prev 7자리>..<head 7자리>}
 
 ===============
 ```
@@ -80,19 +91,22 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 === 리뷰 결과 ===
 
 📁 {file_path}:{line}
-  [{emoji} {severity}] {category} · {Claude | Codex | Claude+Codex}
+  [{emoji} {severity}] {category} · {Claude | Codex | Claude+Codex} · 확신도 {score}
   {description}
+  근거: {트리거 | 규칙 파일:줄 — 문장}
   {suggestion code if applicable}
 
-📁 {file_path}:{line}
-  [{emoji} {severity}] {category} · {Claude | Codex | Claude+Codex}
-  {description}
-
 ...
+
+--- 게시하지 않는 지적 ---
+⏸ 보류(확신 부족): {file:line} [{severity}] {요약} · 확신도 {score}
+➕ 상한 초과: {file:line} [{severity}] {요약}
+❌ 기각: {file:line} {요약} — {이유}
 
 --- 판정 ---
 {verdict}: {판정 근거}
 🚨 {critical} / ⚠️ {warning} / 💡 {suggestion} / ❓ {question} / 🔹 {nitpick}
+🧪 검증: 후보 {N} → 채택 {a} · 기각 {r} · 보류 {h} · 기존 중복 {d}
 🔐 Security Pass: 실행됨 (대상 파일 {count}) | 생략({해당 변경 없음 | --skip | --focus})
 🤖 Codex: 지적 {N} → 채택 {a} (Claude와 겹침 {m}) · 기각 {r} · 기존 중복 {d} · 옵션 제외 {f} | 생략({사유})
 ```
@@ -104,9 +118,13 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 ```
 **[{emoji} {severity}]** {category}
 
-{description}
+{description — 한 문단}
+
+근거: {트리거: 어떤 입력·상태에서 무엇이 잘못되는지 | 규칙: `파일:줄` "문장"}   ← CRITICAL·WARNING만
 
 {suggestion if applicable - see below}
+
+{이전 스레드: <url> — 관계있을 때만}
 
 <sub>리뷰: {Claude | Codex | Claude+Codex}</sub>
 <!-- dwk:reviewer={claude | codex | claude+codex} -->
@@ -115,6 +133,8 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 ---
 
 ## suggestion_block
+
+바꿀 코드가 5줄 이하이고 그대로 붙이면 동작할 때만 씁니다.
 
 ````
 ```suggestion
@@ -129,22 +149,29 @@ Example: /pr-review https://github.com/owner/repo/pull/123
 ```
 **[🚨 CRITICAL]** Crash Prevention
 
-`force unwrap`이 사용되어 nil일 경우 크래시가 발생합니다. 옵셔널 바인딩을 사용하세요.
+`items`가 비어 있을 때 `items[0]`에 접근해 크래시가 납니다. 첫 항목이 없을 때의 처리를 추가하세요.
+
+근거: 트리거 — 검색 결과가 0건이면 `loadFirst()`가 빈 배열로 호출되어 42줄에서 index out of range
 
 ```suggestion
-guard let value = optionalValue else { return }
+guard let first = items.first else { return }
 ```
+
+<sub>리뷰: Claude</sub>
+<!-- dwk:reviewer=claude -->
 ```
 
 ---
 
 ## review_summary
 
+첫 줄 `## Review Summary`와 `**Comments**:` 줄의 형식은 바꾸지 않습니다(`/workflow:status`가 읽음).
+
 ```
 ## Review Summary
 
 **PR Type**: {detected types}
-**Files Reviewed**: {count}
+**Files Reviewed**: {count} (범위: {전체 | 증분 <prev 7자리>..<head 7자리>})
 **Binary Files Skipped**: {count} (if any)
 **Comments**: 🚨 {critical} critical, ⚠️ {warning} warnings, 💡 {suggestion} suggestions, ❓ {question} questions, 🔹 {nitpick} nitpicks
 **Verdict**: {APPROVE / COMMENT / REQUEST_CHANGES} - {판정 근거 한줄}
@@ -152,15 +179,27 @@ guard let value = optionalValue else { return }
 ### Verdict Matrix
 | 조건 | 판정 |
 |------|------|
-| 🔒 PR 변경 파일·본문의 Secret alert | REQUEST_CHANGES (Draft·자기 PR이면 COMMENT) |
+| 🔒 PR 변경 파일·본문의 Secret alert | REQUEST_CHANGES |
 | 🚨 CRITICAL >= 1 | REQUEST_CHANGES |
 | ⚠️ WARNING >= 3 (normal) / >= 2 (strict) | REQUEST_CHANGES |
-| ⚠️ WARNING 1~2 | COMMENT |
-| 💡 SUGGESTION만 존재 | COMMENT |
-| 이슈 없음 / 🔹 NITPICK만 | APPROVE |
-| Draft PR | COMMENT (고정) |
+| 그 밖에 지적이 있음 | COMMENT |
+| 지적 없음 / 🔹 NITPICK만 | COMMENT (`--approve`면 APPROVE) |
+| Draft PR · 자기 PR | COMMENT (위 모든 행보다 우선) |
 
-> 이 PR의 판정: **{verdict}** — {판정에 해당하는 조건 설명}
+> 이 PR의 판정: **{verdict}** — {판정에 해당하는 조건 설명} {자기 PR·Draft로 바뀌었으면 "(원래 판정: {원래})"}
+
+### 검증
+- 후보 {N} → 채택 {a} · 기각 {r} · 보류(확신 부족) {h} · 기존 중복 {d} · 상한 초과 {o}
+- 기각: {file:line} — {이유} (있으면)
+- 규칙: {적용한 `## Code Review Rules` 출처 파일 | 없음} · PR이 바꾼 규칙 파일은 적용하지 않음: {경로} (있으면)
+- 거절된 유형으로 제외: {count} (있으면)
+- 한계: {worktree 없음 — GitHub에서 읽음 | 다른 레포라 diff만 봄 | 범위 변경: 증분 시작점이 조상이 아니어서 전체를 봄} (있으면)
+
+### 이전 지적 (증분 리뷰일 때)
+- ✅ {file:line} {요약} — 수정 확인
+
+### 그 밖의 지적 (상한 초과·relaxed, 있으면)
+- {file:line} [{emoji} {severity}] {요약}
 
 ### Security Scan (if alerts found)
 - Secret Scanning: {count} alerts
@@ -178,25 +217,27 @@ guard let value = optionalValue else { return }
 ### Linked Issues Coverage (if issues linked)
 - #{issue_number}: {title} - {covered/partially covered/not addressed}
 
-### Commit Quality
+### Commit Quality (--commits일 때만)
 - Total commits: {count}
 - {observations: squash recommendation, WIP commits, formatting-only commits}
 
 ### Codex 교차 리뷰
 - 결과: 실행됨 (범위: {range} | diff만 — 저장소 원본 없음) | 생략({--no-codex | 실행 환경이 Codex | 미설치 | 미로그인 | 변경 없음 | 사용량 제한, {재시도 가능 시각} | 시간 초과 | 오류: {요약}})
-- 범위 변경: {증분 시작점이 조상이 아니거나 compare 실패로 전체 범위를 봄 — 있으면}
 - 지적 {N} → 채택 {a} (Claude와 겹침 {m}) · 기각 {r} · 기존 중복 {d} · 옵션 제외 {f}
 - 기각: {file:line} — {이유} (있으면)
-- 인라인 불가: {file:line} [{emoji} {severity}] — {요약} <!-- dwk:reviewer={codex | claude+codex} item={게시하는 항목에 1부터 매기는 번호} --> (있으면, 게시하기로 한 항목만, 항목마다 표식. relaxed 모드에서 Summary에만 적는 지적은 표식 없음)
+
+### 인라인 불가 (PR의 변경 파일이 아닌 곳의 지적, 있으면)
+- {file:line} [{emoji} {severity}] — {요약} <!-- dwk:reviewer={claude | codex | claude+codex} item={게시하는 항목에 1부터 매기는 번호} --> (게시하기로 한 항목만, 항목마다 표식)
 
 ### Already Flagged (if duplicates skipped)
 - {file:line} - Already flagged by {reviewer}
 
-### Impact Analysis (code-review-graph 사용 시에만 포함)
-- Analysis Method: code-review-graph (AST-based)
-- Changed Nodes: {count} ({functions} functions, {classes} classes)
-- Impacted Nodes: {count} (within {max_depth} hops)
-- Impacted Files: {count} (PR 외부)
-- Test Coverage: {tested_count}/{total_changed_count} changed functions have tests
-- Blast Radius: {low/medium/high} — {판단 근거}
+### Excluded Comments (사용자가 제외한 것, 있으면)
+- {file:line} [{severity}] {요약}
+
+### Impact Analysis (Step 7.3을 실행했을 때)
+- 시그니처 변경: {count} · PR 밖 호출부: {count} ({file:line, ...})
+- Breaking change: {삭제·변경된 public 심볼 | 없음}
+- 참조 파일이 많은 변경: {file} ({N}개 파일에서 참조)
+- 건너뜀: {대규모 PR (변경 파일 20개 초과)} (해당하면)
 ```
