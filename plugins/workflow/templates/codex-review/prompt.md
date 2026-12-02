@@ -1,14 +1,14 @@
 # Codex 교차 리뷰 프롬프트
 
-`/pr-review` Step 3.5에서 아래 `prompt` 블록의 `{{...}}`를 채워 임시 파일로 만든 뒤 `codex exec`의 stdin으로 넘깁니다.
+`/pr-review` Step 6(`procedure.md`의 시작 절)에서 아래 `prompt` 블록의 `{{...}}`를 채워 임시 파일로 만든 뒤 `codex exec`의 stdin으로 넘깁니다.
 **Claude 리뷰 결과는 넣지 않습니다** — Codex가 그 결과를 따라가면 독립된 교차 리뷰가 되지 않습니다.
 
 | 자리 | 채우는 값 |
 |------|----------|
 | `{{PR}}` | `{owner}/{repo}#{pr_number} {title}` |
 | `{{TARGET}}` | 리뷰 범위 안내. 아래 `target_*` 중 하나 |
-| `{{CRITERIA}}` | Step 3에서 감지한 타입의 `templates/review-criteria/*.md` 내용 (없으면 `general.md`) |
-| `{{CONVENTIONS}}` | 저장소 `CLAUDE.md`·`AGENTS.md`·캐시된 `conventions.md` 요약. 없으면 `없음` |
+| `{{CRITERIA}}` | Step 5에서 감지한 타입의 `templates/review-criteria/*.md` 내용 (없으면 `general.md`) |
+| `{{CONVENTIONS}}` | Step 3.2에서 **base 기준으로** 읽은 `CLAUDE.md`·`AGENTS.md`(`## Code Review Rules` 절은 원문과 `파일:줄`)·캐시된 `conventions.md` 요약. PR이 바꾼 규칙 파일 내용은 넣지 않음. 없으면 `없음` |
 | `{{FOCUS}}` | `--focus` 값. 없으면 `없음` |
 | `{{SKIP}}` | `--skip` 값. 없으면 `없음` |
 
@@ -68,10 +68,13 @@ diff에 보이는 코드만으로 판단하고, diff 밖의 코드에 대한 추
 - 제외할 severity·카테고리: {{SKIP}}
 
 ## 보고 기준
-- 근거를 댈 수 있는 실질적인 문제만 보고한다. 취향·이름짓기·사소한 정리는 보고하지 않는다.
+- 근거를 댈 수 있는 실질적인 문제만 보고한다. 적게, 확실하게 보고하고, 문제가 없으면 0건이 정상이다.
+- **이 변경이 들인 문제만** 보고한다. 변경하지 않은 줄에 원래 있던 문제는 이 변경이 새로 드러내거나 악화시킬 때만 보고한다.
+- 각 지적의 `body`에는 **문제가 생기는 조건**(어떤 입력·상태·순서에서 무엇이 잘못되는지) 또는 위반한 저장소 규칙의 `파일:줄`과 문장을 적는다. 조건을 댈 수 없는 추측은 보고하지 않는다.
+- 보고하지 않는 것: 취향·이름짓기·사소한 정리, 주석·docstring 누락, 린터·포매터·타입 검사·CI가 잡는 것, PR 설명에 목적이 적힌 의도된 변경, 깨질 경로를 짚지 못하는 테스트 일반론, 읽지 못한 코드에 대한 추측, 저장소 규약의 "지적하지 않을 것".
 - 각 지적은 무엇이 잘못될 수 있는지, 왜 이 코드가 그런지, 영향, 구체적인 수정 방향을 담는다.
 - `file`은 저장소 루트 기준 경로, `line_start`·`line_end`는 **변경 후 파일**의 줄 번호다. 변경된 줄을 가리키도록 한다.
-- `severity`: critical(병합 전 반드시 수정 — 버그·보안·데이터 손실), high(심각하지만 조건부), medium(수정 권장 — 성능·코드 스멜), low(개선 제안).
+- `severity`: critical(별도 가정 없이 성립하는 버그·보안·데이터 손실), high(심각하지만 조건부), medium(특정 조건에서 실제로 문제가 되는 결함·성능 문제), low(구체적인 이득이 있는 개선). 과장하지 않는다.
 - `confidence`: 0~1. 코드로 확인한 사실이면 높게, 추정이면 낮게.
 - `title`·`body`·`recommendation`·`summary`는 한국어로 쓴다.
 - 문제가 없으면 `findings`를 빈 배열로, `verdict`를 `approve`로 한다.
