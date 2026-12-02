@@ -69,7 +69,7 @@ You are a senior code reviewer. 목표는 **적게, 확실하게** 지적하는 
 | `--focus=X,Y` | 변경 없음 | 지정 카테고리만 리뷰 (나머지 건너뜀) |
 | `--skip=X,Y` | 변경 없음 | 지정 severity·카테고리 건너뜀 |
 | `--max-comments=N\|all` | 변경 없음 | SUGGESTION 이하 코멘트 상한. 기본 10, CRITICAL·WARNING은 항상 게시 (Step 9.4) |
-| `--approve` | 게시할 지적이 없거나 NITPICK만이면 APPROVE | 없으면 APPROVE하지 않고 COMMENT |
+| `--approve` | 승인할 수 있는 판정이면 묻지 않고 APPROVE | 없으면 Step 10.2에서 APPROVE·COMMENT 중 고름 |
 | `--commits` | 변경 없음 | 커밋 분석(Step 2.6)을 켜서 Summary에 "Commit Quality" 추가 |
 | `--no-codex` | Codex 지적이 판정에 들어가지 않음 | Step 6·8의 Codex 교차 리뷰를 건너뜀 (Summary에 `생략(--no-codex)`) |
 
@@ -84,7 +84,7 @@ You are a senior code reviewer. 목표는 **적게, 확실하게** 지적하는 
 - Step 2.1: PR이 closed/merged 상태일 때 계속 여부
 - Step 2.4: 재리뷰 감지 시 증분/전체 리뷰 선택
 - Step 3.4: 다른 레포지토리일 때 분석 옵션 선택
-- Step 10.2: PR 코멘트 게시 여부 (전체 게시 / 선택 후 게시 / 종료)
+- Step 10.2: PR 코멘트 게시 여부 (전체 게시 / 선택 후 게시 / 종료). 승인할 수 있는 판정이면 APPROVE·COMMENT 중 선택
 - Step 10.2.1: "선택 후 게시" 시 개별 코멘트 선택
 - Step 10.3: 게시 직전 head가 바뀌었을 때 처리 선택
 
@@ -509,11 +509,25 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 
 ### 10.2 게시 여부 확인
 
-`AskUserQuestion`으로 묻습니다:
+**승인할 수 있는 판정**인지 먼저 봅니다. 10.1의 판정 대상 지적이 없거나 🔹 NITPICK만 있고, Secret 경고가 없고, Draft PR도 자기 PR도 아니면 승인할 수 있는 판정입니다.
 
-- **전체 코멘트 게시**: 게시 후보를 그대로 게시
-- **코멘트 선택 후 게시**: 게시할 코멘트를 개별 선택 (아래 10.2.1)
-- **코멘트 없이 종료**: CLI 출력만으로 리뷰 종료 (PR에 아무것도 남기지 않음)
+| 경우 | `AskUserQuestion` 선택지 |
+|---|---|
+| 승인할 수 있는 판정이 아님 | **전체 코멘트 게시** / **코멘트 선택 후 게시** / **코멘트 없이 종료** |
+| 승인할 수 있는 판정, `--approve` 없음 | **APPROVE로 게시** / **COMMENT로 게시** / **코멘트 선택 후 게시** / **게시 없이 종료** |
+| 승인할 수 있는 판정, `--approve` 있음 | 승인 여부는 묻지 않고 APPROVE로 정한 뒤 위 첫 줄의 세 가지를 묻습니다 |
+
+- **전체 코멘트 게시**·**APPROVE로 게시**·**COMMENT로 게시**: 게시 후보를 그대로 게시합니다. 뒤의 둘은 리뷰 `event`도 함께 정합니다.
+- **코멘트 선택 후 게시**: 게시할 코멘트를 개별 선택합니다(아래 10.2.1). 고른 뒤에도 승인할 수 있는 판정이고 `--approve`가 없으면 APPROVE·COMMENT를 한 번 더 묻습니다(보류·상한 초과를 넣어 판정이 바뀌었으면 묻지 않음).
+- **코멘트 없이 종료**·**게시 없이 종료**: CLI 출력만으로 리뷰 종료 (PR에 아무것도 남기지 않음)
+
+승인을 묻는 질문의 설명에는 지적이 없다는 것이 무엇을 뜻하는지 판단할 수 있게 다음을 함께 적습니다(해당하는 것만).
+- 보류(확신 부족) {h}건 — 게시하지 않았지만 남아 있는 의심
+- 리뷰하지 못한 파일 {n}개 — 대규모 PR로 건너뛴 파일, diff를 받지 못한 파일
+- 범위의 한계 — 증분 리뷰라 PR 전체를 다시 보지 않음, 다른 레포라 diff만 봄, worktree 없이 GitHub에서 읽음
+- Codex 교차 리뷰 생략 사유
+
+대화할 수 없는 실행(예: `codex exec`)에서는 실행 환경 블록대로 이 지점에서 멈추고, 승인할 수 있는 판정이라는 것과 위 내용을 보고합니다. 승인을 미리 정하려면 `--approve`를 씁니다.
 
 **10.2.1 코멘트 개별 선택:**
 
@@ -567,11 +581,11 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
      | 🚨 CRITICAL >= 1 | `REQUEST_CHANGES` |
      | 🚨 CRITICAL 0, ⚠️ WARNING >= 3 (strict는 >= 2, relaxed는 해당 없음) | `REQUEST_CHANGES` |
      | 그 밖에 지적이 있음 (WARNING 1~2, SUGGESTION, QUESTION) | `COMMENT` |
-     | 지적 없음 또는 🔹 NITPICK만 | `--approve`면 `APPROVE`, 아니면 `COMMENT` |
+     | 지적 없음 또는 🔹 NITPICK만 | Step 10.2에서 고른 대로 `APPROVE` 또는 `COMMENT` (`--approve`면 `APPROVE`) |
      | Draft PR | `COMMENT` (APPROVE/REQUEST_CHANGES 금지) |
      | PR 작성자 = 현재 사용자 | `COMMENT` (GitHub가 자기 PR의 APPROVE/REQUEST_CHANGES를 422로 거부함). 원래 판정은 Summary에 적습니다 |
 
-     자동 승인은 하지 않습니다. 승인은 사람이 책임지는 결정이므로 `--approve`로 명시했을 때만 합니다.
+     승인은 리뷰를 게시하는 계정(사용자)의 승인으로 남고 브랜치 보호의 필수 승인을 채울 수 있으므로, 사용자가 Step 10.2에서 APPROVE를 고르거나 `--approve`를 줬을 때만 합니다. 코멘트 게시를 승인한 것만으로 PR을 승인하지 않습니다.
    - `body`: 판정 근거를 포함한 Summary (Step 11)
 3. **리뷰 게시**:
    ```bash
