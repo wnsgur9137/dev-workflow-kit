@@ -24,7 +24,7 @@ Example: /pr-review https://github.com/owner/repo/pull/123
   --focus=항목,...    지정 카테고리만 집중 리뷰 (예: security,performance,memory)
   --skip=항목,...     지정 severity/카테고리 건너뛰기 (예: nitpick,style)
   --max-comments=N   SUGGESTION 이하 코멘트 상한 (기본 10, 제한 없음은 all. CRITICAL·WARNING은 항상 게시)
-  --approve          지적이 없거나 NITPICK만이면 APPROVE (없으면 승인하지 않고 COMMENT)
+  --approve          승인할 수 있는 판정이면 묻지 않고 APPROVE (없으면 게시 확인 때 APPROVE·COMMENT 중 선택)
   --commits          커밋 분석(스쿼시·WIP 커밋 등)을 Summary에 추가
   --no-codex         Codex 교차 리뷰를 끄고 Claude 리뷰만 합니다
   --help             이 도움말을 표시합니다
@@ -54,7 +54,7 @@ Example: /pr-review https://github.com/owner/repo/pull/123
   🚨 CRITICAL >= 1                  → REQUEST_CHANGES
   ⚠️ WARNING >= 3 (strict는 >= 2)   → REQUEST_CHANGES
   그 밖에 지적이 있음                 → COMMENT
-  지적 없음 / 🔹 NITPICK만           → COMMENT (--approve면 APPROVE)
+  지적 없음 / 🔹 NITPICK만           → 게시 확인 때 APPROVE·COMMENT 선택 (--approve면 APPROVE)
   Draft PR · 자기 PR                 → COMMENT (위 모든 행보다 우선)
 
 ========================
@@ -183,7 +183,7 @@ guard let first = items.first else { return }
 | 🚨 CRITICAL >= 1 | REQUEST_CHANGES |
 | ⚠️ WARNING >= 3 (normal) / >= 2 (strict) | REQUEST_CHANGES |
 | 그 밖에 지적이 있음 | COMMENT |
-| 지적 없음 / 🔹 NITPICK만 | COMMENT (`--approve`면 APPROVE) |
+| 지적 없음 / 🔹 NITPICK만 | 게시 확인에서 고른 APPROVE 또는 COMMENT (`--approve`면 APPROVE) |
 | Draft PR · 자기 PR | COMMENT (위 모든 행보다 우선) |
 
 > 이 PR의 판정: **{verdict}** — {판정에 해당하는 조건 설명} {자기 PR·Draft로 바뀌었으면 "(원래 판정: {원래})"}
