@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-03
+
 ### 변경
 - `pr-review`: 승인할 수 있는 판정(지적 없음·NITPICK만, Secret 경고 없음, Draft·자기 PR 아님)이면 게시 확인(Step 10.2)에서 **APPROVE로 게시 / COMMENT로 게시**를 고릅니다. 질문에 보류 지적 수·리뷰하지 못한 파일 수·범위의 한계·Codex 생략 사유를 함께 보여 줍니다. 3.0.0에서는 `--approve` 없이는 승인할 수 없었습니다. `--approve`는 이제 이 질문 없이 APPROVE로 정합니다. 게시 여부 확인은 그대로라, 대화할 수 없는 실행은 `--approve`가 있어도 게시 전에 멈춥니다. 고를 코멘트가 없으면 "코멘트 선택 후 게시"를 보여 주지 않습니다.
 
@@ -106,7 +108,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.0.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.1.0...HEAD
+[3.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.1.0
 [3.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.0.0
 [2.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v2.2.0
 [2.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v2.1.0
