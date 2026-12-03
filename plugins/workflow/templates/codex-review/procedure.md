@@ -119,7 +119,7 @@ Claude 리뷰(Step 7)가 끝나면 Codex 결과를 받습니다. Step 6에서 �
 | `medium` | ⚠️ WARNING |
 | `low` | 💡 SUGGESTION |
 
-`confidence` < 0.5이면 한 단계 내립니다(CRITICAL → WARNING → SUGGESTION, SUGGESTION은 유지). 변환 뒤 `--mode`·`--focus`·`--skip`을 Claude 지적과 똑같이 적용하고, 빠진 수를 `옵션 제외 f`로 셉니다.
+`confidence` < 0.5이면 한 단계 내립니다(CRITICAL → WARNING → SUGGESTION, SUGGESTION은 유지). `severity`가 `low`이고 `title`이 `개선:`으로 시작할 때만 💡 SUGGESTION **개선 제안**(pr-review Step 7.4)으로 표시합니다. `개선:` 제목에 `low`보다 높은 등급이 붙었으면 위 표대로 변환한 결함으로 다루고(제목의 `개선:`은 떼고) 검증 후보에 둡니다. 변환 뒤 `--mode`·`--focus`·`--skip`·`--no-suggest`를 Claude 지적과 똑같이 적용하고, 빠진 수를 `옵션 제외 f`로 셉니다.
 
 변환한 지적은 출처 `Codex`로 **Step 9 검증 후보**에 넣습니다. 그대로 게시하지 않습니다.
 
