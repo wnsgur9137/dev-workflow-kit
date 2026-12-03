@@ -131,6 +131,7 @@ Claude 리뷰에 **Codex 리뷰를 더합니다.** Claude 리뷰를 대신하지
 - **표시**: 💡 SUGGESTION, 카테고리 `개선 - <세부>`. CLI 출력과 게시 선택에서 결함 뒤에 따로 묶어 보여 줍니다
 - **개수**: 기본 5개(`--max-suggestions`). CRITICAL·WARNING이 5개 이상이면 절반으로 줄입니다. `--no-suggest`로 끄고, `--mode=relaxed`면 Summary에만 적습니다
 - **판정에 넣지 않습니다.** 개선 제안만 있는 PR도 승인할 수 있습니다. Codex에도 같은 기준으로 결함 뒤에 따로 요청합니다
+- **`/pipeline`의 자동 리뷰에는 붙지 않습니다.** 11단계가 `--no-suggest`를 넘깁니다
 
 ## Severity 레벨
 
