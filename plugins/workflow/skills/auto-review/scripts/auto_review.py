@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""auto-review: 지정한 저장소의 PR을 주기적으로 확인해 `/workflow:pr-review --unattended`로 리뷰한다.
+
+launchd가 몇 분마다 `run`을 부른다. 한 번 실행에서 하는 일:
+  1. 저장소마다 열린 PR 목록과 새 이슈 코멘트를 gh로 조회한다 (Claude 사용량 없음)
+  2. 처음 리뷰할 PR(Ready, push가 멈춘 지 settle_min 지남, 아직 리뷰 안 함)과
+     `/auto-review` 코멘트 요청을 대기열에 넣는다
+  3. 대기열을 하나씩 `claude -p "/workflow:pr-review <URL> --unattended ..."`로 처리한다
+
+표준 라이브러리만 쓴다. 설정·처리 기록·로그는 AUTO_REVIEW_HOME(기본 ~/.claude/auto-review)에 둔다.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LABEL = "com.dwk.auto-review"
+MARKER = "<!-- dwk:auto-review -->"
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+DONE_REACTIONS = {"eyes", "rocket", "confused"}
+
+DEFAULT_CONFIG: dict = {
+    "repos": [],
+    "repo_dirs": {},
+    "interval_sec": 300,
+    "initial_review": {
+        "enabled": True,
+        "skip_draft": True,
+        "settle_min": 5,
+        "only_new_prs": True,
+        "max_attempts": 3,
+        "skip_bot_authors": True,
+    },
+    "comment_trigger": {
+        "enabled": True,
+        "command": "/auto-review",
+        "allowed_users": [],
+        "allow_association": ["OWNER", "MEMBER", "COLLABORATOR"],
+    },
+    "limits": {"daily_reviews": 10, "per_pr_cooldown_min": 10},
+    "review": {
+        "codex": False,
+        "suggest": True,
+        "model": "",
+        "timeout_min": 30,
+        "claude_bin": "claude",
+        "allowed_tools": [
+            "Read", "Grep", "Glob", "Write", "Task",
+            "Bash(gh *)", "Bash(git *)", "Bash(mktemp *)", "Bash(ssh -G *)",
+            "Bash(rm -rf *dwk-review.*)",
+        ],
+    },
+}
+
+# 코멘트로 넘길 수 있는 옵션 (허용 목록). 값이 있는 옵션은 값 형식까지 확인한다.
+OPTION_PATTERNS = [
+    re.compile(r"^full$"),
+    re.compile(r"^--mode=(strict|normal|relaxed)$"),
+    re.compile(r"^--focus=[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$"),
+    re.compile(r"^--skip=[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$"),
+    re.compile(r"^--no-suggest$"),
+    re.compile(r"^--no-codex$"),
+]
+
+
+# ---------------------------------------------------------------- 공통
+
+def now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def iso(t: dt.datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s: str) -> dt.datetime:
+    return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+
+
+def home() -> Path:
+    return Path(os.environ.get("AUTO_REVIEW_HOME", Path.home() / ".claude" / "auto-review"))
+
+
+def merge(base: dict, over: dict) -> dict:
+    """기본값 위에 덮어쓴 새 dict. 기본값(DEFAULT_CONFIG)은 바꾸지 않는다."""
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        out[k] = merge(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else copy.deepcopy(v)
+    return out
+
+
+def load_config(path: Path) -> dict:
+    cfg = merge(DEFAULT_CONFIG, json.loads(path.read_text(encoding="utf-8")))
+    bad = [r for r in cfg["repos"] if not REPO_RE.match(r)]
+    if bad:
+        raise ValueError(f"repos 형식이 owner/repo가 아닙니다: {bad}")
+    return cfg
+
+
+def write_json_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+class Log:
+    def __init__(self, path: Path | None, echo: bool = True):
+        self.path, self.echo = path, echo
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+
+    def __call__(self, msg: str) -> None:
+        line = f"{dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {msg}"
+        if self.echo:
+            print(line)
+        if self.path:
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+
+
+class GhError(RuntimeError):
+    pass
+
+
+class GitHub:
+    """gh 호출. 테스트는 이 클래스를 가짜로 바꾼다."""
+
+    def _run(self, args: list[str]) -> str:
+        p = subprocess.run(["gh", *args], capture_output=True, text=True)
+        if p.returncode != 0:
+            raise GhError(f"gh {' '.join(args[:3])}: {p.stderr.strip()[:300]}")
+        return p.stdout
+
+    def me(self) -> str:
+        return self._run(["api", "user", "--jq", ".login"]).strip()
+
+    def open_prs(self, repo: str) -> list[dict]:
+        out = self._run(["pr", "list", "-R", repo, "--state", "open", "--limit", "200", "--json",
+                         "number,url,isDraft,headRefOid,createdAt,author"])
+        return json.loads(out or "[]")
+
+    def comments_since(self, repo: str, since: str) -> list[dict]:
+        out = self._run(["api", f"repos/{repo}/issues/comments?since={since}&per_page=100",
+                         "--paginate", "--jq", ".[]"])
+        return [json.loads(x) for x in out.splitlines() if x.strip()]
+
+    def reactions(self, repo: str, comment_id: int) -> list[dict]:
+        out = self._run(["api", f"repos/{repo}/issues/comments/{comment_id}/reactions",
+                         "--paginate", "--jq", ".[]"])
+        return [json.loads(x) for x in out.splitlines() if x.strip()]
+
+    def add_reaction(self, repo: str, comment_id: int, content: str) -> int | None:
+        out = self._run(["api", "-X", "POST", f"repos/{repo}/issues/comments/{comment_id}/reactions",
+                         "-f", f"content={content}", "--jq", ".id"])
+        return int(out.strip()) if out.strip().isdigit() else None
+
+    def delete_reaction(self, repo: str, comment_id: int, reaction_id: int) -> None:
+        self._run(["api", "-X", "DELETE",
+                   f"repos/{repo}/issues/comments/{comment_id}/reactions/{reaction_id}"])
+
+    def reply(self, repo: str, number: int, body: str) -> None:
+        self._run(["api", "-X", "POST", f"repos/{repo}/issues/{number}/comments", "-f", f"body={body}"])
+
+
+def run_claude(cmd: list[str], cwd: Path, timeout_sec: int) -> tuple[int, str]:
+    try:
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_sec,
+                           stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout + ("\n[stderr]\n" + p.stderr if p.stderr else "")
+    except subprocess.TimeoutExpired:
+        return 124, f"시간 초과({timeout_sec // 60}분)"
+    except FileNotFoundError:
+        return 127, f"claude 실행 파일을 찾을 수 없습니다: {cmd[0]}"
+
+
+# ---------------------------------------------------------------- 코멘트 명령
+
+def parse_command(body: str, command: str) -> list[str] | None:
+    """첫 줄이 명령이면 뒤의 토큰 목록, 아니면 None. 형식이 틀린 옵션도 그대로 돌려준다(검증은 따로)."""
+    first = (body or "").strip().splitlines()[0].strip() if (body or "").strip() else ""
+    tokens = first.split()
+    if not tokens or tokens[0] != command:
+        return None
+    return tokens[1:]
+
+
+def invalid_options(tokens: list[str]) -> list[str]:
+    return [t for t in tokens if not any(p.match(t) for p in OPTION_PATTERNS)]
+
+
+def neutralize(text: str, limit: int = 300) -> str:
+    """답글에 옮기는 사유: 멘션이 알림을 보내지 않게 하고 길이를 줄인다."""
+    text = " ".join(text.split())[:limit]
+    return text.replace("@", "@​")
+
+
+# ---------------------------------------------------------------- 실행
+
+class AutoReview:
+    def __init__(self, cfg: dict, state: dict, gh, log, dry_run: bool = False,
+                 claude_runner=run_claude, clock=now, home_dir: Path | None = None,
+                 since: str | None = None):
+        self.cfg, self.state, self.gh, self.log = cfg, state, gh, log
+        self.since = since
+        self.dry_run, self.claude_runner, self.clock = dry_run, claude_runner, clock
+        self.home = home_dir or home()
+        self.me = ""
+
+    # -------- 상태
+    def repo_state(self, repo: str) -> dict:
+        repos = self.state.setdefault("repos", {})
+        if repo not in repos:
+            t = self.since or iso(self.clock())
+            repos[repo] = {"added_at": t, "comment_cursor": t, "last_comment_id": 0, "prs": {}}
+            self.log(f"[{repo}] 처음 봄 — {t} 이후의 PR·코멘트부터 처리합니다")
+        return repos[repo]
+
+    def pr_state(self, repo: str, number: int) -> dict:
+        return self.repo_state(repo)["prs"].setdefault(str(number), {})
+
+    def daily(self) -> dict:
+        today = dt.datetime.now().strftime("%Y-%m-%d")
+        d = self.state.get("daily", {})
+        if d.get("date") != today:
+            d = {"date": today, "count": 0}
+            self.state["daily"] = d
+        return d
+
+    # -------- 수집
+    def collect(self) -> list[dict]:
+        jobs: list[dict] = []
+        for repo in self.cfg["repos"]:
+            try:
+                jobs.extend(self.collect_repo(repo))
+            except GhError as e:
+                self.log(f"[{repo}] 조회 실패: {e}")
+        # 사람이 직접 요청한 것을 먼저
+        jobs.sort(key=lambda j: 0 if j["kind"] == "comment" else 1)
+        return jobs
+
+    def collect_repo(self, repo: str) -> list[dict]:
+        rs = self.repo_state(repo)
+        t_now = self.clock()
+        prs = {p["number"]: p for p in self.gh.open_prs(repo)}
+        jobs: list[dict] = []
+
+        # 열린 PR: head가 바뀐 시각 기록
+        for n, p in prs.items():
+            ps = self.pr_state(repo, n)
+            if ps.get("seen_head") != p["headRefOid"]:
+                ps["seen_head"], ps["seen_at"] = p["headRefOid"], iso(t_now)
+        # 닫힌 PR 중 리뷰 기록이 없는 것은 지운다 (다시 열리면 새로 판정)
+        for key in [k for k, v in rs["prs"].items() if int(k) not in prs and not v.get("reviewed")]:
+            del rs["prs"][key]
+
+        cmd_jobs: dict[int, dict] = {}
+        if self.cfg["comment_trigger"]["enabled"]:
+            for job in self.collect_comments(repo, rs, prs, t_now):
+                if job["number"] in cmd_jobs:  # 같은 PR 요청은 하나로 합친다
+                    cmd_jobs[job["number"]]["comments"].extend(job["comments"])
+                else:
+                    cmd_jobs[job["number"]] = job
+            jobs.extend(cmd_jobs.values())
+
+        ir = self.cfg["initial_review"]
+        if ir["enabled"]:
+            added_at = parse_iso(rs["added_at"])
+            for n, p in prs.items():
+                ps = self.pr_state(repo, n)
+                if ps.get("reviewed") or ps.get("gave_up") or n in cmd_jobs:
+                    continue
+                if ir["skip_draft"] and p.get("isDraft"):
+                    continue
+                if ir["skip_bot_authors"] and (p.get("author") or {}).get("is_bot"):
+                    continue
+                if ir["only_new_prs"] and parse_iso(p["createdAt"]) < added_at:
+                    continue
+                if (t_now - parse_iso(ps["seen_at"])).total_seconds() < ir["settle_min"] * 60:
+                    continue
+                jobs.append({"kind": "initial", "repo": repo, "number": n, "url": p["url"],
+                             "head": p["headRefOid"], "options": [], "comments": []})
+        return jobs
+
+    def collect_comments(self, repo: str, rs: dict, prs: dict, t_now: dt.datetime) -> list[dict]:
+        ct = self.cfg["comment_trigger"]
+        since = rs["comment_cursor"]
+        comments = sorted(self.gh.comments_since(repo, since), key=lambda c: c["id"])
+        # 다음 조회는 이번 조회 시작 1분 전부터 (시계 차이·같은 초 대비). 중복은 id로 거른다.
+        rs["comment_cursor"] = iso(t_now - dt.timedelta(minutes=1))
+        jobs = []
+        for c in comments:
+            if c["id"] <= rs.get("last_comment_id", 0):
+                continue
+            rs["last_comment_id"] = c["id"]
+            if "/pull/" not in c.get("html_url", ""):
+                continue
+            tokens = parse_command(c.get("body", ""), ct["command"])
+            if tokens is None or MARKER in (c.get("body") or ""):
+                continue
+            number = int(c["issue_url"].rsplit("/", 1)[1])
+            user = c.get("user") or {}
+            tag = f"[{repo}#{number}] 코멘트 {c['id']}({user.get('login')})"
+            if user.get("type") == "Bot":
+                self.log(f"{tag}: 봇 계정 — 무시")
+                continue
+            if c.get("created_at") != c.get("updated_at"):
+                self.log(f"{tag}: 수정된 코멘트 — 무시")
+                continue
+            if not self.authorized(user.get("login", ""), c.get("author_association", "")):
+                self.log(f"{tag}: 요청 권한 없음({c.get('author_association')}) — 무시")
+                continue
+            if self.already_handled(repo, c["id"]):
+                self.log(f"{tag}: 이미 처리한 요청 — 건너뜀")
+                continue
+            job = {"kind": "comment", "repo": repo, "number": number, "comments": [c["id"]],
+                   "url": f"https://github.com/{repo}/pull/{number}", "options": tokens}
+            reason = self.reject_reason(job, prs, t_now)
+            if reason:
+                self.log(f"{tag}: 거절 — {reason}")
+                self.finish_comments(job, ok=False, reason=reason)
+                continue
+            job["head"] = prs[number]["headRefOid"]
+            self.log(f"{tag}: 요청 받음 {tokens or ''}")
+            job["eyes"] = {cid: self.react(repo, cid, "eyes") for cid in job["comments"]}
+            jobs.append(job)
+        return jobs
+
+    def authorized(self, login: str, association: str) -> bool:
+        ct = self.cfg["comment_trigger"]
+        return (login == self.me or login in ct["allowed_users"]
+                or association in ct["allow_association"])
+
+    def already_handled(self, repo: str, comment_id: int) -> bool:
+        try:
+            return any(r.get("content") in DONE_REACTIONS and (r.get("user") or {}).get("login") == self.me
+                       for r in self.gh.reactions(repo, comment_id))
+        except GhError:
+            return False
+
+    def reject_reason(self, job: dict, prs: dict, t_now: dt.datetime) -> str | None:
+        bad = invalid_options(job["options"])
+        if bad:
+            return (f"쓸 수 없는 옵션입니다: {' '.join(bad)}. 사용법: `{self.cfg['comment_trigger']['command']}"
+                    " [full] [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...]"
+                    " [--no-suggest] [--no-codex]`")
+        if job["number"] not in prs:
+            return "닫혔거나 병합된 PR입니다."
+        ps = self.pr_state(job["repo"], job["number"])
+        cooldown = self.cfg["limits"]["per_pr_cooldown_min"]
+        if ps.get("last_review_at"):
+            left = cooldown * 60 - (t_now - parse_iso(ps["last_review_at"])).total_seconds()
+            if left > 0:
+                return f"같은 PR은 {cooldown}분에 한 번만 리뷰합니다. 약 {int(left // 60) + 1}분 뒤에 다시 요청하세요."
+        if "full" not in job["options"] and ps.get("reviewed_head") == prs[job["number"]]["headRefOid"]:
+            return (f"마지막 리뷰 이후 새 커밋이 없습니다. 전체를 다시 보려면 "
+                    f"`{self.cfg['comment_trigger']['command']} full`로 요청하세요.")
+        return None
+
+    # -------- 처리
+    def run(self) -> None:
+        if not self.cfg["repos"]:
+            self.log("설정에 repos가 비어 있습니다 — 할 일 없음")
+            return
+        self.me = self.gh.me()
+        jobs = self.collect()
+        self.save()
+        for job in jobs:
+            self.process(job)
+            self.save()
+
+    def process(self, job: dict) -> None:
+        repo, n = job["repo"], job["number"]
+        tag = f"[{repo}#{n}] {'코멘트 요청' if job['kind'] == 'comment' else '첫 리뷰'}"
+        d = self.daily()
+        if d["count"] >= self.cfg["limits"]["daily_reviews"]:
+            if job["kind"] == "comment":
+                self.log(f"{tag}: 하루 한도 초과 — 거절")
+                self.finish_comments(job, ok=False,
+                                     reason=f"오늘 리뷰 한도({self.cfg['limits']['daily_reviews']}회)를 넘었습니다. 내일 다시 요청하세요.")
+            else:
+                self.log(f"{tag}: 하루 한도 초과 — 내일로 미룸")
+            return
+        cmd = self.claude_command(job)
+        if self.dry_run:
+            self.log(f"{tag}: (dry-run) 실행하지 않음: {' '.join(cmd[:3])}")
+            return
+        cwd = self.work_dir(repo)
+        self.log(f"{tag}: 리뷰 시작 (cwd={cwd})")
+        code, out = self.claude_runner(cmd, cwd, self.cfg["review"]["timeout_min"] * 60)
+        d["count"] += 1
+        ok, summary = self.judge(code, out)
+        self.save_run(job, cmd, code, out)
+        ps = self.pr_state(repo, n)
+        if ok:
+            ps.update(reviewed=True, reviewed_head=job["head"], last_review_at=iso(self.clock()),
+                      attempts=0)
+            self.log(f"{tag}: 완료 — {summary}")
+            if job["kind"] == "comment":
+                self.finish_comments(job, ok=True)
+        else:
+            self.log(f"{tag}: 실패 — {summary}")
+            if job["kind"] == "comment":
+                self.finish_comments(job, ok=False, reason=f"리뷰를 게시하지 못했습니다: {summary}")
+            else:
+                ps["attempts"] = ps.get("attempts", 0) + 1
+                if ps["attempts"] >= self.cfg["initial_review"]["max_attempts"]:
+                    ps["gave_up"] = True
+                    self.log(f"{tag}: {ps['attempts']}회 실패 — 자동 리뷰를 포기합니다 "
+                             f"(`reset {repo}#{n}`로 다시 대상에 넣을 수 있음)")
+
+    def claude_command(self, job: dict) -> list[str]:
+        rv = self.cfg["review"]
+        opts = list(job["options"])
+        args = [job["url"], "--unattended"]
+        if "full" in opts:
+            opts.remove("full")
+            args.append("--full")
+        if not rv["codex"] and "--no-codex" not in opts:
+            opts.append("--no-codex")
+        if not rv["suggest"] and "--no-suggest" not in opts:
+            opts.append("--no-suggest")
+        prompt = "/workflow:pr-review " + " ".join(args + opts)
+        cmd = [rv["claude_bin"], "-p", prompt, "--output-format", "json",
+               "--permission-mode", "dontAsk", "--allowedTools", ",".join(rv["allowed_tools"]),
+               "--strict-mcp-config", "--no-session-persistence"]
+        if rv["model"]:
+            cmd += ["--model", rv["model"]]
+        return cmd
+
+    def work_dir(self, repo: str) -> Path:
+        d = self.cfg["repo_dirs"].get(repo)
+        if d and Path(d).expanduser().is_dir():
+            return Path(d).expanduser()
+        w = self.home / "work"
+        w.mkdir(parents=True, exist_ok=True)
+        return w
+
+    @staticmethod
+    def judge(code: int, out: str) -> tuple[bool, str]:
+        """pr-review 무인 실행의 마지막 줄 `무인 실행: 게시함(...) | 중단(...)`으로 성패를 정한다."""
+        text = out
+        try:
+            data = json.loads(out.split("\n[stderr]\n", 1)[0])
+            text = data.get("result") or ""
+            if data.get("is_error"):
+                return False, neutralize(f"claude 오류: {text or data.get('subtype', '')}")
+        except (json.JSONDecodeError, AttributeError):
+            pass
+        found = re.findall(r"무인 실행:\s*(게시함|중단)\(([^\n]*)\)", text)
+        if found:
+            kind, detail = found[-1]
+            return kind == "게시함", neutralize(f"{kind}({detail})")
+        if code != 0:
+            return False, neutralize(f"종료 코드 {code}: {text[-200:]}")
+        return False, "결과 줄(`무인 실행: …`)을 찾지 못했습니다"
+
+    def save_run(self, job: dict, cmd: list[str], code: int, out: str) -> None:
+        d = self.home / "logs" / "runs"
+        d.mkdir(parents=True, exist_ok=True)
+        name = f"{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{job['repo'].replace('/', '_')}-{job['number']}.log"
+        (d / name).write_text(f"$ {' '.join(cmd)}\nexit={code}\n\n{out}", encoding="utf-8")
+
+    # -------- GitHub 표시
+    def react(self, repo: str, comment_id: int, content: str) -> int | None:
+        if self.dry_run:
+            return None
+        try:
+            return self.gh.add_reaction(repo, comment_id, content)
+        except GhError as e:
+            self.log(f"[{repo}] 반응({content}) 실패: {e}")
+            return None
+
+    def finish_comments(self, job: dict, ok: bool, reason: str = "") -> None:
+        repo = job["repo"]
+        for cid in job["comments"]:
+            eyes = (job.get("eyes") or {}).get(cid)
+            if eyes and not self.dry_run:
+                try:
+                    self.gh.delete_reaction(repo, cid, eyes)
+                except GhError as e:
+                    self.log(f"[{repo}] 👀 반응 삭제 실패: {e}")
+            self.react(repo, cid, "rocket" if ok else "confused")
+        if not ok and not self.dry_run:
+            body = f"{MARKER}\n😕 auto-review: {reason}"
+            try:
+                self.gh.reply(repo, job["number"], body)
+            except GhError as e:
+                self.log(f"[{repo}#{job['number']}] 답글 실패: {e}")
+
+    def save(self) -> None:
+        if not self.dry_run:
+            write_json_atomic(self.home / "state.json", self.state)
+
+
+# ---------------------------------------------------------------- 하위 명령
+
+def cmd_run(args) -> int:
+    h = home()
+    cfg_path = h / "config.json"
+    if not cfg_path.exists():
+        print(f"설정 파일이 없습니다: {cfg_path} — 먼저 `init`을 실행하세요", file=sys.stderr)
+        return 2
+    h.mkdir(parents=True, exist_ok=True)
+    lock = open(h / "run.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("이미 실행 중입니다 — 이번 차례는 건너뜁니다")
+        return 0
+    log = Log(h / "logs" / "auto-review.log")
+    try:
+        cfg = load_config(cfg_path)
+    except (ValueError, json.JSONDecodeError) as e:
+        log(f"설정 오류: {e}")
+        return 2
+    state_path = h / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    if args.dry_run:
+        log("(dry-run) 처리 기록·반응·답글·리뷰 실행 없이 판정만 합니다")
+    try:
+        AutoReview(cfg, state, GitHub(), log, dry_run=args.dry_run, since=args.since).run()
+    except GhError as e:
+        log(f"중단: {e}")
+        return 1
+    return 0
+
+
+def plist_text(python: str, script: Path, h: Path, interval: int, path_env: str) -> str:
+    def esc(s: str) -> str:
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{esc(python)}</string>
+    <string>{esc(str(script))}</string>
+    <string>run</string>
+  </array>
+  <key>StartInterval</key><integer>{interval}</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>{esc(path_env)}</string>
+    <key>AUTO_REVIEW_HOME</key><string>{esc(str(h))}</string>
+  </dict>
+  <key>StandardOutPath</key><string>{esc(str(h / 'logs' / 'launchd.out.log'))}</string>
+  <key>StandardErrorPath</key><string>{esc(str(h / 'logs' / 'launchd.err.log'))}</string>
+</dict>
+</plist>
+"""
+
+
+def cmd_init(args) -> int:
+    h = home()
+    (h / "bin").mkdir(parents=True, exist_ok=True)
+    (h / "logs").mkdir(parents=True, exist_ok=True)
+    cfg_path = h / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else copy.deepcopy(DEFAULT_CONFIG)
+    created = not cfg_path.exists()
+    for r in args.repos:
+        if not REPO_RE.match(r):
+            print(f"owner/repo 형식이 아닙니다: {r}", file=sys.stderr)
+            return 2
+        if r not in cfg.setdefault("repos", []):
+            cfg["repos"].append(r)
+    claude = shutil.which(merge(DEFAULT_CONFIG, cfg)["review"]["claude_bin"])
+    if claude and cfg.get("review", {}).get("claude_bin", "claude") == "claude":
+        cfg.setdefault("review", {})["claude_bin"] = claude
+    write_json_atomic(cfg_path, cfg)
+    script = h / "bin" / "auto_review.py"
+    shutil.copy2(Path(__file__).resolve(), script)
+    dirs = [str(Path(p).parent) for p in (shutil.which("gh"), claude, sys.executable) if p]
+    path_env = ":".join(dict.fromkeys(dirs + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]))
+    interval = int(merge(DEFAULT_CONFIG, cfg)["interval_sec"])
+    plist = h / f"{LABEL}.plist"
+    plist.write_text(plist_text(sys.executable, script, h, interval, path_env), encoding="utf-8")
+    print(f"설정   : {cfg_path} ({'새로 만듦' if created else '갱신'}) — 대상 저장소 {len(cfg['repos'])}개")
+    print(f"스크립트: {script}")
+    print(f"plist  : {plist} (등록하지 않았습니다)")
+    print(f"claude : {claude or '찾지 못함 — 설정의 review.claude_bin에 절대 경로를 적으세요'}")
+    print("\n등록하려면:")
+    print(f"  cp '{plist}' ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{LABEL}.plist")
+    print("해제하려면:")
+    print(f"  launchctl bootout gui/$(id -u)/{LABEL} && rm ~/Library/LaunchAgents/{LABEL}.plist")
+    return 0
+
+
+def cmd_status(args) -> int:
+    h = home()
+    cfg_path, state_path = h / "config.json", h / "state.json"
+    if not cfg_path.exists():
+        print(f"설정 파일이 없습니다: {cfg_path} — `init`을 먼저 실행하세요")
+        return 0
+    cfg = load_config(cfg_path)
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    loaded = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
+                            capture_output=True).returncode == 0
+    d = state.get("daily", {})
+    print(f"launchd : {'등록됨' if loaded else '등록 안 됨'} ({LABEL}), 주기 {cfg['interval_sec']}초")
+    print(f"오늘    : 리뷰 {d.get('count', 0) if d.get('date') == dt.datetime.now().strftime('%Y-%m-%d') else 0}"
+          f"/{cfg['limits']['daily_reviews']}회")
+    for repo in cfg["repos"]:
+        rs = state.get("repos", {}).get(repo)
+        if not rs:
+            print(f"- {repo}: 아직 조회하지 않음")
+            continue
+        prs = rs.get("prs", {})
+        done = sorted(int(k) for k, v in prs.items() if v.get("reviewed"))
+        gave = sorted(int(k) for k, v in prs.items() if v.get("gave_up"))
+        print(f"- {repo}: 리뷰함 {done or '없음'} · 포기 {gave or '없음'} · 기준 시각 {rs.get('added_at')}")
+    log = h / "logs" / "auto-review.log"
+    if log.exists():
+        print("\n최근 로그:")
+        for line in log.read_text(encoding="utf-8").splitlines()[-10:]:
+            print("  " + line)
+    return 0
+
+
+def cmd_reset(args) -> int:
+    m = re.match(r"^(?:https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:#|/pull/)(\d+)$", args.target)
+    if not m:
+        print("형식: owner/repo#N 또는 https://github.com/owner/repo/pull/N", file=sys.stderr)
+        return 2
+    repo, n = m.group(1), m.group(2)
+    state_path = home() / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    ps = state.get("repos", {}).get(repo, {}).get("prs", {}).get(n)
+    if not ps:
+        print(f"{repo}#{n}: 처리 기록이 없습니다")
+        return 0
+    for k in ("reviewed", "reviewed_head", "attempts", "gave_up"):
+        ps.pop(k, None)
+    write_json_atomic(state_path, state)
+    print(f"{repo}#{n}: 처리 기록을 지웠습니다 — 다음 조회 때 첫 리뷰 대상으로 다시 판정합니다")
+    return 0
+
+
+def since_arg(s: str) -> str:
+    try:
+        return iso(parse_iso(s))
+    except ValueError:
+        raise argparse.ArgumentTypeError("형식: YYYY-MM-DDTHH:MM:SSZ (UTC)")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="auto_review.py", description="지정 저장소 PR 자동 리뷰 (pr-review --unattended)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run", help="한 번 조회하고 대기열을 처리 (launchd가 부름)")
+    p.add_argument("--dry-run", action="store_true", help="기록·반응·답글·리뷰 없이 판정만 출력")
+    p.add_argument("--since", type=since_arg,
+                   help="처음 보는 저장소의 기준 시각(UTC, 예: 2026-12-15T00:00:00Z). 기본은 지금")
+    p.set_defaults(fn=cmd_run)
+    p = sub.add_parser("init", help="설정·스크립트·plist 만들기 (launchd 등록은 하지 않음)")
+    p.add_argument("repos", nargs="*", help="대상 저장소 owner/repo")
+    p.set_defaults(fn=cmd_init)
+    sub.add_parser("status", help="설정·처리 기록·최근 로그").set_defaults(fn=cmd_status)
+    p = sub.add_parser("reset", help="PR의 처리 기록을 지워 다시 첫 리뷰 대상으로")
+    p.add_argument("target", help="owner/repo#N 또는 PR URL")
+    p.set_defaults(fn=cmd_reset)
+    args = ap.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
