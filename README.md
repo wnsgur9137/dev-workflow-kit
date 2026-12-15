@@ -109,6 +109,7 @@ security는 처음 한 번 도구 이미지·규칙을 받아야 합니다(`upda
 | `apply-review <PR>` | 리뷰 코멘트를 코드에 반영하고 스레드마다 답글 | [apply-review](docs/workflow/apply-review.md) |
 | `pipeline [이슈번호]` | 작업 파악부터 병합까지 14단계 (`--no-issue`로 구현~병합만) | [pipeline](docs/workflow/pipeline.md) |
 | `orchestrate <설계서\|--parent=N>` | 여러 이슈를 병렬로: 이슈·의존·묶음 계획 → worktree마다 `pipeline` 무인 일꾼 → 묶음마다 확인 후 차례로 병합 | [orchestrate](docs/workflow/orchestrate.md) |
+| `auto-review [init\|status]` | 지정 저장소 PR을 이 기기에서 자동 리뷰: launchd가 몇 분마다 확인해 새 PR은 처음 한 번, PR 코멘트 `/auto-review`로 추가 리뷰 (`pr-review --unattended`) | [auto-review](docs/workflow/auto-review.md) |
 | `analyze-prd <PDF>` | PDF 기획서를 읽어 개발 설계서 초안(기능 분해·태스크·확인할 질문) 작성 | [analyze-prd](docs/workflow/analyze-prd.md) |
 | `status` | 이전 작업 파악: 메모리의 결정·남은 일과 git·GitHub 실제 상태를 맞대어 어긋남과 다음 할 일을 정리 (조회만) | [status](docs/workflow/status.md) |
 

@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-15
+
+### 추가
+- 새 skill `auto-review`: 지정한 저장소의 PR을 이 기기(self-host)에서 자동으로 리뷰합니다. launchd가 몇 분마다(기본 5분) `gh`로 열린 PR과 새 코멘트를 확인해, Ready PR은 push가 멈춘 뒤 **처음 한 번** `claude -p "/workflow:pr-review <URL> --unattended"`로 리뷰하고, PR 코멘트 첫 줄 `/auto-review [full] [옵션]`으로 추가 리뷰를 요청받습니다(저장소 OWNER·MEMBER·COLLABORATOR만, 👀 → 🚀 반응, 거절·실패는 😕와 사유 답글). 같은 PR 재요청 대기·하루 상한·Draft/봇/설정 이전 PR 제외, 허용 도구만 쓰는 `dontAsk` 실행, Codex 교차 리뷰 기본 끔. `init`은 설정·스크립트 사본·plist를 만들고 launchd에 등록하지 않습니다. `status`·`reset`·`run --dry-run`. 설계: ADR-011.
+- `pr-review`: `--full` — 이전 리뷰가 있어도 묻지 않고 전체를 다시 리뷰합니다.
+
+### 변경
+- `pr-review` 무인 실행: 다른 레포의 분석 옵션(Step 3.4)에서 멈추지 않고, 저장된 분석 문서가 있으면 참조하고 없으면 분석 없이 diff만으로 리뷰합니다. 새로 분석하거나 캐시를 지우지는 않습니다.
+
 ## [3.4.0] - 2026-12-15
 
 ### 변경
