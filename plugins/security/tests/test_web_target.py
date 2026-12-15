@@ -253,6 +253,10 @@ class RedactTest(unittest.TestCase):
             "Set-Cookie: x, sid=SECRETX": "Set-Cookie: x, sid=[MASKED]",
             "Set-Cookie: x; Path=/, sid=SECRETX": "Set-Cookie: x; Path=/, sid=[MASKED]",
             "Set-Cookie: x, Path=/": "Set-Cookie: x, Path=/",
+            # PR #66 리뷰: URL 확장 뒤에도 다음 쌍(따옴표 값)을 읽는다, JSON 이스케이프 따옴표 앞에서 멈춘다
+            'Cookie: a=http://h/cb?code=1;sid="SECRETX"': "Cookie: a=[MASKED]",
+            'Cookie: a=http://h/cb?code=1;sid=\\"SECRETX\\"': "Cookie: a=[MASKED]",
+            '{"e":"Cookie: a=http://h/?c=1;x\\", \\"k\\": \\"keep\\"}': '{"e":"Cookie: a=[MASKED]\\", \\"k\\": \\"keep\\"}',
             # 5차 리뷰 R5-S2: ';'·'=' 앞뒤 공백, '\' 가 든 값, JSON 이스케이프된 따옴표 값, 같은 토큰의 따옴표 값, 접두 붙은 헤더, 빈 이름
             "Cookie: a=1 ; b=SECRET1": "Cookie: a=[MASKED] ; b=[MASKED]",
             "Cookie: sid=abc\\def; tok=SECRET2": "Cookie: sid=[MASKED]; tok=[MASKED]",
@@ -300,6 +304,16 @@ class RedactTest(unittest.TestCase):
         self.assertNotIn("QLEAK4", long_path)
         self.assertEqual(len(long_path), w.URL_SHOW_MAX + len("…[TRUNCATED]"))
 
+    def test_cookie_url_extension_keeps_url_context_of_the_token(self):
+        # PR #66 퍼즈(master 대비): 토큰 중간에 붙은 헤더나 이스케이프 줄바꿈('\\r\\n')에서 URL 확장이 멈추면, 같은 토큰의
+        # 나머지가 URL 단서('?'·';')를 잃어 URL 가림을 벗어난다 — master 가 가리던 값이 남으면 안 된다
+        for s in ('sid/b=SECRETXcookie:Cookie:Path=/?;a&"',
+                  '\\"Set-Cookie:sidb=SECRETXhttp://h/?c=1;code=1?b=SECRETX\\r\\n-SECRETX',
+                  ';"b=SECRETXSECRETX\\r\\ncookie:=http://h/?c=1;Cookie:,-code=1',
+                  'Cookie:=Set-Cookie:http://h/?c=1;code=1\\r\\nSECRETX\\",',
+                  'Expires=Wed, 21 Octhttp://h/?c=1;  \nCookie:sidPath=/http://h/?c=1;\\r\\nb=SECRETX;'):
+            self.assertNotIn("SECRETX", w.redact_text(s), s)
+
     def test_redact_text_is_linear(self):
         # 시작 위치마다 다시 훑는 입력('-/'·'?/')·인코딩 풀기('%2')·쿠키 이름이 다음 헤더까지 이어지는 경로(R5-S1)를 포함한다.
         # 4배 입력에 8배 미만 — 선형이면 약 4배, 이차면 약 16배라 둘을 가른다 (2배·6배 비교는 이차도 통과했다, 5차 리뷰 R5-S1).
@@ -317,7 +331,9 @@ class RedactTest(unittest.TestCase):
                     # 이슈 #36 R3-S1: 값에 박힌 헤더에서 다시 찾기 — 같은 긴 공백 꼬리 앞에서 끝나는 값이 반복돼도 선형 (전에 15.7배)
                     (",-cookie:a=x", " "), ("cookie:a=x-", " "), ('cookie:a=x-cookie:b=\\"', ""), ("Cookie: a=b-cookie:", ";"),
                     # 1차 S3: URL 값을 토큰 끝까지 — 같은 URL 단서·토큰 끝을 공유하는 값 반복
-                    ("Cookie: a=//h;cookie:", ""), ("cookie:a=?;", " "), ("Set-Cookie: x, ", ""), ("Set-Cookie: x,", " ")):
+                    ("Cookie: a=//h;cookie:", ""), ("cookie:a=?;", " "), ("Set-Cookie: x, ", ""), ("Set-Cookie: x,", " "),
+                    # PR #66 리뷰: 박힌 헤더마다 같은 값 없는 토큰 꼬리를 다시 읽지 않는다 (전에 4배 입력에 16배)
+                    ("Cookie:a=x-", ";x"), ("Cookie:a=x-", "x;"), (" Cookie: a=http://h?", ";x")):
             # (패턴, 꼬리): 꼬리를 n 번 붙인다 — 헤더 여럿이 같은 긴 공백 앞에서 끝나는 입력 (7차 리뷰 R7-S1)
             pat, tail = pat if isinstance(pat, tuple) else (pat, None)
             def t1(n):
