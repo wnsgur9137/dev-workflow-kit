@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-15
+
+### 수정
+- scan-web 로그·근거 가림의 쿠키 가장자리 경우 세 가지를 고쳤습니다 (#36)
+  - `Cookie` 값에 박힌 헤더의 값: `Cookie: a=x-cookie:b=\"SECRET\"`의 `SECRET`이 남던 문제
+  - URL 값의 `;` 뒤 꼬리: `Cookie: a=http://h/cb?code=1;SECRET`의 `SECRET`이 남던 문제. 값이 URL 이면 URL 토큰 끝까지 가립니다
+  - 첫 쌍이 `name=` 이 아닌 `Set-Cookie`의 접힘: `Set-Cookie: x, sid=SECRET`의 `SECRET`이 남던 문제
+
 ## [0.13.0] - 2026-12-15
 
 ### 추가
@@ -123,7 +131,8 @@
 ### 추가
 - 마켓플레이스에 security 플러그인 등록(기능 없음).
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/security--v0.13.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/security--v0.13.1...HEAD
+[0.13.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/security--v0.13.1
 [0.13.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/security--v0.13.0
 [0.12.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/security--v0.12.1
 [0.12.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/security--v0.12.0
