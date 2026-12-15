@@ -205,16 +205,6 @@ _DQ = re.compile('"')
 _ESC_DQ = re.compile(r'\\"')
 # 쌍 뒤 다음 쌍 후보까지 건너뛸 글자가 끝나는 곳 — 캐시해서 긴 공백 꼬리를 헤더마다 다시 읽지 않는다 (이슈 #36 R3-S1)
 _PAIR_GAP_END = re.compile(r"[^ \t;,]")
-# 값 안의 URL 단서 — 값이 이것을 담으면 구분자(';')를 넘어 URL 토큰 끝까지 가린다 (이슈 #36, PR #46 1차 S3)
-_URL_HINT = re.compile(r"//|\?")
-# URL 토큰이 끝나는 곳 — _TOKEN 이 받지 않는 글자, 또는 JSON 이스케이프 따옴표('\\"', 백슬래시를 가림에 넣지 않게).
-# 이스케이프된 줄바꿈('\\r\\n')에서는 멈추지 않는다 — _TOKEN 은 거기서 끊기지 않으므로, 멈추면 같은 토큰의 나머지가
-# URL 단서를 잃고 남는다 (PR #66 퍼즈)
-_TOKEN_END = re.compile(r"[\s\"'<>()`]|\\\"")
-# 헤더 이름이 토큰의 시작인가 — 앞이 _TOKEN 경계 글자거나 이스케이프된 줄바꿈·공백 제어문자. 토큰 중간에 붙은 헤더('…?x;Cookie:a=…')의
-# 값을 URL 끝까지 넓히면 앞쪽 토큰의 URL 단서('?'·';')를 먹어 URL 가림이 그 토큰을 놓친다 (PR #66 퍼즈)
-# 이스케이프된 줄바꿈 뒤는 _TOKEN 경계가 아니라 넣지 않는다 (PR #66 퍼즈)
-_TOKEN_EDGE = re.compile(r"(?:^|[\s\"'<>()`])$")
 
 
 def _redact_token(tok: str, depth: int = 0) -> str:
@@ -254,13 +244,13 @@ class _NextFinder:
         return self.hi
 
 
-def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders, url_ok: bool = False, memo=None):
+def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders, memo=None):
     """t[i:] 의 'name=value; name=value' 를 읽어 가릴 값의 (시작, 끝) 목록과 읽은 끝 위치를 돌려준다.
     공백은 이름·'='·';' 앞뒤에 허용, 쌍 구분은 ';'·공백(과 그 사이 ',', 빈 쌍 ';;' 은 건너뜀) — 다음 'name=' 이 아니면 거기서 멈춘다
     (6차 R6-W1: 'a=1 b=…'·'a=1, b=…'). 값은 따옴표(또는 JSON 이스케이프 '\\"') 통째, 아니면 구분자·이스케이프 줄바꿈·'\\"' 앞까지
     (5차 R5-S2)."""
     n, spans = len(t), []
-    val_end, dq_end, edq_end, gap_end, url_hint, tok_end = finders
+    val_end, dq_end, edq_end, gap_end = finders
 
     def skip(j):
         # 쌍 시작·'=' 뒤의 짧은 공백 — not_blank 찾기를 쓰면 이름 끝 뒤 조회와 번갈아 캐시가 깨져 이차가 된다
@@ -268,7 +258,6 @@ def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders
             j += 1
         return j
     seen = []        # 이번에 읽은 쌍 시작 위치 — 끝나면 memo 에 읽은 끝을 적는다
-    resume = -1      # URL 로 넓힌 가림의 끝 — 원래 값 끝부터 읽은 쌍 문법이 그 앞에서 멈추면 여기서 이어 읽는다
 
     def done(end):
         if memo is not None:
@@ -290,11 +279,6 @@ def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders
             if not first_only and ne > j and (t[ne - 1] == "," or (k < n and t[k] in ";,")):
                 i = k + 1 if k < n and t[k] in ";," else k
                 continue
-            if resume > i:
-                # 'a=http://h/?c=1;SECRET b=2' — ';' 뒤가 쌍이 아니어도 넓힌 가림 뒤의 'b=2' 를 읽는다 (PR #66)
-                i, resume = gap_end(resume), -1
-                if i < n and i > j:
-                    continue
             return done(i)
         v = skip(k + 1)
         # 값 끝은 캐시한 찾기로 구한다 — 같은 긴 값 안에서 시작하는 헤더 여럿이 같은 끝을 다시 한 글자씩 읽지 않아 선형이다.
@@ -307,21 +291,6 @@ def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders
             # ',' 는 값에 남긴다(_VALUE_END 에 없음) — 값 안 ','(비표준)에서 끊으면 뒤쪽이 이름 후보로 밀려 노출된다.
             # 'a=1, b=…' 은 공백 구분으로 잡힌다
             e = val_end(v)
-            # 값이 URL 이면(';' 가 질의 구분자일 수 있다) URL 토큰 끝까지 가린다 — 'a=http://h/cb?code=1;SECRET' 의 꼬리가
-            # 쿠키 가림 뒤 URL 문맥을 잃어 남지 않게 (이슈 #36, PR #46 1차 S3). 찾기는 캐시해 선형이다
-            # 가림 구간만 넓히고 다음 쌍은 원래 값 끝부터 읽는다 — 'a=http://h/?c=1;sid="S"' 의 sid 를 놓치지 않게 (PR #66 리뷰)
-            if url_ok and url_hint(v) < e:
-                x = max(e, tok_end(v))
-                spans.append((v, x))
-                if first_only:
-                    return spans, e
-                resume = max(resume, x)
-                i = gap_end(e)
-                if i == e or i >= n:
-                    i = gap_end(x)
-                    if i == x or i >= n:
-                        return done(x)
-                continue
         spans.append((v, e))
         if first_only:
             return spans, e
@@ -330,7 +299,7 @@ def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders
             return done(e)
 
 
-def _folded_cookies(t: str, name_end, not_blank, line_end, next_hdr, i: int, finders, url_ok: bool = False):
+def _folded_cookies(t: str, name_end, not_blank, line_end, next_hdr, i: int, finders):
     """접힌 Set-Cookie('a=1; Path=/, sid=…') — 같은 헤더 줄에서 ',' 뒤의 'name=' 이 속성이 아니면 새 쿠키의 값으로 가린다.
     Expires 값 안의 ','('Wed, 21 Oct …')는 뒤가 'name=' 이 아니라 건너뛴다 (이슈 #36, PR #34 7차 R7-N3).
     가릴 구간 목록을 돌려준다."""
@@ -345,11 +314,41 @@ def _folded_cookies(t: str, name_end, not_blank, line_end, next_hdr, i: int, fin
             j += 1
         ne = name_end(j)
         if ne > j and ne < end and t[ne] == "=" and t[j:ne].strip().lower() not in _SET_COOKIE_ATTRS:
-            got, e = _cookie_pairs(t, name_end, not_blank, j, True, finders, url_ok)
+            got, e = _cookie_pairs(t, name_end, not_blank, j, True, finders)
             spans += [s for s in got if s[0] < end]   # 다음 헤더 이름에서 시작하는 값은 그 헤더가 처리한다
             i = max(e, c + 1)
         else:
             i = c + 1
+
+
+# _TOKEN 경계 글자 — 가린 구간 뒤에 붙은 글자의 끝을 찾는다. JSON 이스케이프 따옴표('\\"')는 백슬래시 앞에서 멈춘다(가림이 '\\' 를
+# 먹으면 JSON 문자열이 깨진다)
+_TOKEN_BREAK = re.compile(r"[\s\"'<>()`]|\\\"")
+
+
+def _url_tokens_over(t: str, spans):
+    """쿠키 가림 구간과 겹치는 원래 토큰이 URL 이면('//'·'?'·인코딩) 첫 '=' 뒤부터 토큰 끝까지를 구간에 더한다.
+    쿠키 값을 가리면 같은 토큰의 URL 단서('a=http://h/?c=1;SECRET' 의 '//'·'?', 접힌 값·붙은 헤더 앞의 '?')가 사라져
+    URL 가림이 토큰 나머지를 놓친다 — URL 인지는 가리기 전 토큰으로 판단한다 (이슈 #36 PR #46 1차 S3, PR #66 퍼즈).
+    토큰과 구간을 한 번씩만 지나므로 선형이다."""
+    if not spans:
+        return spans
+    out, k = list(spans), 0
+    for tm in _TOKEN.finditer(t):
+        a, b = tm.span()
+        while k < len(spans) and spans[k][1] <= a:
+            k += 1
+        if k >= len(spans):
+            break
+        if spans[k][0] >= b:
+            continue
+        tok = tm.group(0)
+        if ("//" in tok or "?" in tok or "%" in tok) and _redact_token(tok) != tok:
+            eq = tok.find("=")
+            # JSON 이스케이프 따옴표 앞의 '\\' 는 남긴다 — 'a=http://…;x\\", \\"k\\"…' 가 깨지지 않게
+            end = b - 1 if tok.endswith("\\") and t.startswith('"', b) else b
+            out.append((min(spans[k][0], a + eq + 1 if eq >= 0 else a), max(end, spans[k][0])))
+    return out
 
 
 def _mask_cookies(t: str) -> str:
@@ -360,22 +359,19 @@ def _mask_cookies(t: str) -> str:
         return t
     name_end, not_blank, line_end = _NextFinder(t, _NAME_END), _NextFinder(t, _NOT_BLANK), _NextFinder(t, _LINE_END)
     next_hdr = _NextFinder(t, _COOKIE_HDR)
-    finders = (_NextFinder(t, _VALUE_END), _NextFinder(t, _DQ), _NextFinder(t, _ESC_DQ), _NextFinder(t, _PAIR_GAP_END),
-               _NextFinder(t, _URL_HINT), _NextFinder(t, _TOKEN_END))
+    finders = (_NextFinder(t, _VALUE_END), _NextFinder(t, _DQ), _NextFinder(t, _ESC_DQ), _NextFinder(t, _PAIR_GAP_END))
     found, pos, memo = [], 0, {}
     while m:
         is_set = m.group(1).lower() == "set-cookie"
-        # 바로 앞 한 글자만 본다 — 상수 시간
-        url_ok = bool(_TOKEN_EDGE.search(t, max(0, m.start() - 1), m.start()))
-        spans, pos = _cookie_pairs(t, name_end, not_blank, m.end(), is_set, finders, url_ok, None if is_set else memo)
+        spans, pos = _cookie_pairs(t, name_end, not_blank, m.end(), is_set, finders, None if is_set else memo)
         if is_set and spans:
             # 첫 값의 시작부터 본다 — 'a=1, sid=…' 처럼 ',' 가 첫 값에 들어가도 접힌 쿠키를 찾게 (PR #46 리뷰 S2)
             # 훑기는 다음 헤더 앞에서 멈춘다 — 첫 값의 끝부터 보면 공백 없이 이어진 헤더('Set-Cookie:a=Set-Cookie:a=…')가
             # 모두 같은 값 끝 뒤의 긴 꼬리를 다시 훑어 이차 시간이 된다 (PR #46 3차 리뷰 R3-N1)
-            spans += _folded_cookies(t, name_end, not_blank, line_end, next_hdr, spans[0][0], finders, url_ok)
+            spans += _folded_cookies(t, name_end, not_blank, line_end, next_hdr, spans[0][0], finders)
         elif is_set:
             # 첫 쌍이 'name=' 이 아니어도('Set-Cookie: x, sid=…', 깨진 헤더) 접힌 쿠키를 찾는다 (이슈 #36, PR #46 리뷰 후속)
-            spans = _folded_cookies(t, name_end, not_blank, line_end, next_hdr, m.end(), finders, url_ok)
+            spans = _folded_cookies(t, name_end, not_blank, line_end, next_hdr, m.end(), finders)
         # Set-Cookie 는 다음 헤더를 첫 값의 시작부터 찾는다 — 값에 공백 없이 붙은 헤더('a=Set-Cookie: sid=…')를 건너뛰지 않게
         # (이슈 #36 R8-S1). 값 끝을 캐시하므로 다시 훑어도 선형이다. Cookie 는 뒤 쌍을 모두 읽으므로 읽은 끝부터 찾는다
         if is_set and spans:
@@ -393,12 +389,27 @@ def _mask_cookies(t: str) -> str:
     # 첫 값 안의 접힘 구간·따옴표 접힘 값·재검색으로 찾은 안쪽 헤더의 구간은 겹치거나 맞닿는다 — 합친 뒤 낸다.
     # 구간은 지금 시작 위치 순으로 쌓이지만 병합의 전제라 정렬은 방어로 둔다
     # (PR #46 2차 리뷰 S1: 합치지 않으면 '[MASKED][MASKED]' 가 되거나 텍스트가 중복될 수 있다)
+    found = _url_tokens_over(t, sorted(found))
     merged = []
     for v, e in sorted(found):
         if merged and v <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], e)
         else:
             merged.append([v, e])
+    # 가린 원문에 URL 단서가 있으면 바로 뒤에 붙은 글자도 다음 토큰 경계까지 가린다 — 가림이 따옴표 같은 경계를 지우면
+    # 뒤 글자가 앞 토큰에 붙는데, 그 토큰의 URL 단서는 이미 가려져 URL 가림이 놓친다 (PR #66 퍼즈). 구간이 서로 겹치지 않아 선형이다
+    brk = _NextFinder(t, _TOKEN_BREAK)
+    for g in merged:
+        seg = t[g[0]:g[1]]
+        if "//" in seg or "?" in seg:
+            g[1] = max(g[1], brk(g[1]))
+    again = []
+    for v, e in merged:
+        if again and v <= again[-1][1]:
+            again[-1][1] = max(again[-1][1], e)
+        else:
+            again.append([v, e])
+    merged = again
     out, last = [], 0
     for v, e in merged:
         out.append(t[last:v] + "[MASKED]")

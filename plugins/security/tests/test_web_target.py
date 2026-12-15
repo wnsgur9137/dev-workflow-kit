@@ -248,13 +248,17 @@ class RedactTest(unittest.TestCase):
             'Cookie: a=x-cookie:b=\\"SECRETX\\"; c=1': "Cookie: a=[MASKED]; c=[MASKED]",
             'Cookie: a=1; b=x-cookie:c=\\"SECRETX\\" tail': "Cookie: a=[MASKED]; b=[MASKED] tail",
             "Cookie: x, a=http://h/cb?code=1;SECRETX": "Cookie: x, a=[MASKED]",
-            "Cookie: a=http://h/cb?code=1;SECRETX b=2": "Cookie: a=[MASKED] b=[MASKED]",
+            # 쌍 문법이 'SECRETX' 에서 끊긴 뒤의 'b=2' 는 master 와 같이 남긴다 (URL 꼬리만 이번 범위)
+            "Cookie: a=http://h/cb?code=1;SECRETX b=2": "Cookie: a=[MASKED] b=2",
             "Cookie: a=1;b=SECRETX": "Cookie: a=[MASKED];b=[MASKED]",
             "Set-Cookie: x, sid=SECRETX": "Set-Cookie: x, sid=[MASKED]",
             "Set-Cookie: x; Path=/, sid=SECRETX": "Set-Cookie: x; Path=/, sid=[MASKED]",
             "Set-Cookie: x, Path=/": "Set-Cookie: x, Path=/",
             # PR #66 리뷰: URL 확장 뒤에도 다음 쌍(따옴표 값)을 읽는다, JSON 이스케이프 따옴표 앞에서 멈춘다
             'Cookie: a=http://h/cb?code=1;sid="SECRETX"': "Cookie: a=[MASKED]",
+            # 증분 리뷰: 접두사 붙은 헤더도 헤더 뒤가 공백이면 값이 새 토큰이라 URL 끝까지 가린다
+            "X-Session-Cookie: a=http://h/cb?code=1;SECRETX": "X-Session-Cookie: a=[MASKED]",
+            "x:Cookie: a=http://h/cb?code=1;SECRETX": "x:Cookie: a=[MASKED]",
             'Cookie: a=http://h/cb?code=1;sid=\\"SECRETX\\"': "Cookie: a=[MASKED]",
             '{"e":"Cookie: a=http://h/?c=1;x\\", \\"k\\": \\"keep\\"}': '{"e":"Cookie: a=[MASKED]\\", \\"k\\": \\"keep\\"}',
             # 5차 리뷰 R5-S2: ';'·'=' 앞뒤 공백, '\' 가 든 값, JSON 이스케이프된 따옴표 값, 같은 토큰의 따옴표 값, 접두 붙은 헤더, 빈 이름
@@ -307,8 +311,12 @@ class RedactTest(unittest.TestCase):
     def test_cookie_url_extension_keeps_url_context_of_the_token(self):
         # PR #66 퍼즈(master 대비): 토큰 중간에 붙은 헤더나 이스케이프 줄바꿈('\\r\\n')에서 URL 확장이 멈추면, 같은 토큰의
         # 나머지가 URL 단서('?'·';')를 잃어 URL 가림을 벗어난다 — master 가 가리던 값이 남으면 안 된다
-        for s in ('sid/b=SECRETXcookie:Cookie:Path=/?;a&"',
-                  '\\"Set-Cookie:sidb=SECRETXhttp://h/?c=1;code=1?b=SECRETX\\r\\n-SECRETX',
+        # ('sid/b=SECRETX…' 처럼 URL 경로에 든 값은 설계상 가리지 않는다 — master 는 우연히 가렸다)
+        # 앞의 둘: 원래 토큰이 URL 이면 첫 '=' 뒤부터 가림(_url_tokens_over), 다음 둘: 가린 URL 구간 뒤에 붙은 글자까지 가림
+        for s in ('b=SECRETXX-Session-Cookie:a=http://h/?c=1;SECRETX&',
+                  'b=SECRETXSet-Cookie:http://h/?c=1;',
+                  'Cookie: a="/x http://h/cb?\\"SECRETX\\"',
+                  'X-Session-Cookie:sid=//h\\r\\nb=SECRETX&','\\"Set-Cookie:sidb=SECRETXhttp://h/?c=1;code=1?b=SECRETX\\r\\n-SECRETX',
                   ';"b=SECRETXSECRETX\\r\\ncookie:=http://h/?c=1;Cookie:,-code=1',
                   'Cookie:=Set-Cookie:http://h/?c=1;code=1\\r\\nSECRETX\\",',
                   'Expires=Wed, 21 Octhttp://h/?c=1;  \nCookie:sidPath=/http://h/?c=1;\\r\\nb=SECRETX;'):
