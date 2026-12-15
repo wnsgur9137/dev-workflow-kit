@@ -1,7 +1,7 @@
 ---
 name: pr-review
 description: PR을 플랫폼별 기준으로 코드 리뷰합니다. 결함을 먼저 찾고 개선 제안은 후순위로 덧붙이며, 지적을 검증·선별한 뒤 확인을 받아 GitHub 인라인 코멘트로 게시합니다.
-argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...] [--max-comments=N|all] [--no-suggest] [--max-suggestions=N] [--approve] [--commits] [--no-codex] [--help]"
+argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...] [--max-comments=N|all] [--no-suggest] [--max-suggestions=N] [--approve] [--commits] [--no-codex] [--unattended] [--help]"
 ---
 
 # PR Review Command
@@ -9,7 +9,7 @@ argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항
 > **실행 환경** — 이 절차는 Claude Code와 Codex 모두에서 따른다. Claude Code가 아닌 환경(Codex 등)에서는:
 > - 인자: 본문에서 인자 자리가 `$`로 시작하는 자리표시자 그대로 보이면, 사용자가 이 skill을 부른 메시지에서 skill 이름 뒤의 내용을 인자로 쓴다.
 > - 경로: `$`로 시작하는 플러그인 루트 변수가 그대로 보이면, 이 `SKILL.md`가 있는 폴더의 두 단계 위(`../..`)를 플러그인 루트로 쓴다.
-> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다.
+> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다. 단 `--unattended`가 있으면 묻지 않고 이 문서의 "무인 실행" 절에 정한 결정을 따른다.
 > - 백그라운드 실행(`run_in_background`)이 없으면 명령 실행 도구의 시간 제한을 늘려 끝날 때까지 기다린다. 서브에이전트(`Task`)가 없으면 직접 수행한다.
 > - GitHub·`git fetch`/`push`는 네트워크가 필요하다. sandbox 때문에 실패하면 권한 상승 승인을 요청한다.
 
@@ -74,6 +74,7 @@ You are a senior code reviewer. 목표는 **결함을 적게, 확실하게** 지
 | `--approve` | 승인할 수 있는 판정이면 APPROVE로 미리 정함 | 없으면 Step 10.2에서 APPROVE·COMMENT 중 고름. 어느 쪽이든 게시 여부 확인은 그대로 남음 |
 | `--commits` | 변경 없음 | 커밋 분석(Step 2.6)을 켜서 Summary에 "Commit Quality" 추가 |
 | `--no-codex` | Codex 지적이 판정에 들어가지 않음 | Step 6·8의 Codex 교차 리뷰를 건너뜀 (Summary에 `생략(--no-codex)`) |
+| `--unattended` | 승인하지 않음: 승인할 수 있는 판정이어도 COMMENT (`--approve`도 무시) | **무인 실행**: 확인 없이 게시 후보를 그대로 게시하고, 그 밖의 확인 지점은 [무인 실행](#무인-실행---unattended) 표대로 처리. `/pipeline --unattended`가 넘기는 옵션이며, 없으면 모든 확인을 그대로 함 |
 
 `--mode`·`--focus`·`--skip`·`--no-suggest`는 Codex 지적에도 똑같이 적용합니다.
 
@@ -90,7 +91,26 @@ You are a senior code reviewer. 목표는 **결함을 적게, 확실하게** 지
 - Step 10.2.1: "선택 후 게시" 시 개별 코멘트 선택
 - Step 10.3: 게시 직전 head가 바뀌었을 때 처리 선택
 
-이 정책은 모든 옵션에 우선합니다. 사용자 선택 없이 다음 Step으로 진행하는 것은 허용되지 않습니다.
+이 정책은 모든 옵션에 우선합니다. 사용자 선택 없이 다음 Step으로 진행하는 것은 허용되지 않습니다. **예외는 `--unattended` 하나뿐입니다** — 그때는 아래 "무인 실행" 표의 결정을 씁니다.
+
+## 무인 실행 (`--unattended`)
+
+사람이 답할 수 없는 실행(`/pipeline --unattended`, 서브에이전트, `codex exec`)을 위한 옵션입니다. **이 옵션이 없으면 위 필수 선택 지점에서 모두 묻습니다.** 옵션이 있으면 `AskUserQuestion`을 부르지 않고 지점마다 다음 결정을 씁니다. "중단"은 게시하지 않고 멈춰, 지점·사유와 그때까지의 리뷰 결과(10.1의 출력)를 보고한 뒤 Step 12.2 정리를 하는 것입니다.
+
+| 지점 | 무인 실행의 결정 |
+|---|---|
+| Step 0: 저장소 후보가 둘 이상 | **중단** (PR URL로 다시 부르게 함) |
+| Step 2.1: closed·merged PR | **중단** |
+| Step 2.4: 재리뷰 | 증분 리뷰 (Recommended). 증분이 성립하지 않으면 원래대로 전체 리뷰로 바꿈 |
+| Step 3.4: 다른 레포 분석 옵션 | **중단** |
+| Step 10.2: 게시 여부 | **게시 후보 전체를 게시** (= "전체 코멘트 게시"). 보류·상한 초과는 넣지 않음. 게시 후보가 0건이면 Summary만 담은 리뷰를 게시 |
+| Step 10.2: APPROVE·COMMENT 선택 | 항상 **COMMENT**. `--approve`가 있어도 승인하지 않고, 승인할 수 있는 판정이었다는 사실과 보류 수·리뷰하지 못한 파일·범위의 한계를 결과에 적는다 — 승인은 브랜치 보호의 필수 승인을 채우므로 사람이 그 내용을 보고 직접 한다 |
+| Step 10.2.1: 개별 선택 | 해당 없음 |
+| Step 10.3: 게시 직전 head가 바뀜 | **중단** (낡은 줄 번호로 게시하지 않음) |
+
+- 판정·검증·상한·출처 표식은 대화형 실행과 같습니다. 무인 실행이라고 기준을 낮추거나 보류를 게시하지 않습니다.
+- Summary의 검증 섹션 끝에 `무인 실행(--unattended): 확인 없이 게시`를 적습니다.
+- 끝에 `무인 실행: 게시함(<event>, 코멘트 N) | 중단(<지점>: <사유>)` 한 줄을 출력합니다.
 
 ## Error Handling Policy
 
@@ -551,7 +571,7 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 - 범위의 한계 — 증분 리뷰라 PR 전체를 다시 보지 않음, 다른 레포라 diff만 봄, worktree 없이 GitHub에서 읽음
 - Codex 교차 리뷰 생략 사유
 
-`--approve`는 **APPROVE로 낼지만** 미리 정합니다. 게시할지(전체·선택·종료)는 여전히 이 단계에서 묻습니다 — 플래그를 게시 동의로 보지 않습니다. 그래서 대화할 수 없는 실행(예: `codex exec`)은 `--approve` 유무와 관계없이 실행 환경 블록대로 이 지점에서 멈추고, 판정(승인할 수 있는지 포함)과 위 내용을 보고합니다.
+`--approve`는 **APPROVE로 낼지만** 미리 정합니다. 게시할지(전체·선택·종료)는 여전히 이 단계에서 묻습니다 — 플래그를 게시 동의로 보지 않습니다. 그래서 대화할 수 없는 실행(예: `codex exec`)은 `--approve` 유무와 관계없이 실행 환경 블록대로 이 지점에서 멈추고, 판정(승인할 수 있는지 포함)과 위 내용을 보고합니다. **게시 동의로 보는 플래그는 `--unattended`뿐입니다**(위 "무인 실행" 절).
 
 **10.2.1 코멘트 개별 선택:**
 
@@ -571,7 +591,7 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 
 **여기서 확정한 "게시할 지적" 목록을 인라인·파일 단위·리뷰 본문(Summary의 "인라인 불가") 게시에 똑같이 씁니다.** 제외된 지적에는 `dwk:reviewer` 표식을 붙이지 않습니다.
 
-### 10.3 게시 (사용자 승인 시)
+### 10.3 게시 (사용자 승인 시, 또는 `--unattended`)
 
 0. **head 확인** — 게시 직전에 `gh api "repos/{o}/{r}/pulls/N" --jq .head.sha`가 Step 2.1에서 고정한 `<head>`와 같은지 확인합니다. 다르면(리뷰 중 새 push) 리뷰한 diff와 줄 번호가 낡은 것이므로 `AskUserQuestion`으로 고정한 커밋 기준으로 게시할지 새 head로 다시 리뷰할지 묻습니다.
 
@@ -606,11 +626,11 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
      | 🚨 CRITICAL >= 1 | `REQUEST_CHANGES` |
      | 🚨 CRITICAL 0, ⚠️ WARNING >= 3 (strict는 >= 2, relaxed는 해당 없음) | `REQUEST_CHANGES` |
      | 그 밖에 결함 지적이 있음 (WARNING 1~2, SUGGESTION, QUESTION) | `COMMENT` |
-     | 결함 지적 없음 또는 🔹 NITPICK만 (개선 제안은 있어도 됨) | Step 10.2에서 고른 대로 `APPROVE` 또는 `COMMENT` (`--approve`면 `APPROVE`) |
+     | 결함 지적 없음 또는 🔹 NITPICK만 (개선 제안은 있어도 됨) | Step 10.2에서 고른 대로 `APPROVE` 또는 `COMMENT` (`--approve`면 `APPROVE`, `--unattended`면 항상 `COMMENT`) |
      | Draft PR | `COMMENT` (APPROVE/REQUEST_CHANGES 금지) |
      | PR 작성자 = 현재 사용자 | `COMMENT` (GitHub가 자기 PR의 APPROVE/REQUEST_CHANGES를 422로 거부함). 원래 판정은 Summary에 적습니다 |
 
-     승인은 리뷰를 게시하는 계정(사용자)의 승인으로 남고 브랜치 보호의 필수 승인을 채울 수 있으므로, 사용자가 Step 10.2에서 APPROVE를 고르거나 `--approve`를 줬을 때만 합니다. 코멘트 게시를 승인한 것만으로 PR을 승인하지 않습니다.
+     승인은 리뷰를 게시하는 계정(사용자)의 승인으로 남고 브랜치 보호의 필수 승인을 채울 수 있으므로, 사용자가 Step 10.2에서 APPROVE를 고르거나 `--approve`를 줬을 때만 합니다(`--unattended`면 하지 않음). 코멘트 게시를 승인한 것만으로 PR을 승인하지 않습니다.
    - `body`: 판정 근거를 포함한 Summary (Step 11)
 3. **리뷰 게시**:
    ```bash

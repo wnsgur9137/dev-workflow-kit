@@ -1,7 +1,7 @@
 ---
 name: create-pr
 description: 현재 브랜치 변경사항을 분석해 PR 템플릿에 맞춰 Draft PR을 생성합니다 (옵션으로 Open 상태 생성).
-argument-hint: "[--open] [base=<branch>]"
+argument-hint: "[--open] [base=<branch>] [--unattended]"
 allowed-tools: Bash, Read, Glob, Grep, AskUserQuestion
 ---
 
@@ -9,7 +9,7 @@ allowed-tools: Bash, Read, Glob, Grep, AskUserQuestion
 
 > **실행 환경** — 이 절차는 Claude Code와 Codex 모두에서 따른다. Claude Code가 아닌 환경(Codex 등)에서는:
 > - 인자: 본문에서 인자 자리가 `$`로 시작하는 자리표시자 그대로 보이면, 사용자가 이 skill을 부른 메시지에서 skill 이름 뒤의 내용을 인자로 쓴다.
-> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다.
+> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다. 단 `--unattended`가 있으면 묻지 않고 이 문서의 "무인 실행" 절에 정한 결정을 따른다.
 > - GitHub·`git fetch`/`push`는 네트워크가 필요하다. sandbox 때문에 실패하면 권한 상승 승인을 요청한다.
 
 GitHub 작업은 `gh` CLI로 한다(`gh auth status`로 인증 확인). `gh`를 쓸 수 없고 GitHub MCP 도구가 연결돼 있으면 같은 작업을 MCP로 해도 된다.
@@ -23,6 +23,7 @@ GitHub 작업은 `gh` CLI로 한다(`gh auth status`로 인증 확인). `gh`를 
 
 - `--open` (또는 `open`): Draft 대신 Open 상태로 PR 생성
 - `base=<branch>`: base 브랜치를 강제로 지정 (예: `base=main`)
+- `--unattended`: **무인 실행.** 묻지 않고 아래 "무인 실행" 절의 결정으로 진행하거나 멈춘다. `/pipeline --unattended`가 넘기는 옵션이다. **없으면 모든 확인 지점에서 지금처럼 묻는다.**
 
 인자가 없으면 Draft + 자동 base 추론.
 
@@ -179,6 +180,19 @@ PR 생성 결과를 다음 형식으로 요약 출력한다.
 - 변경 파일: M개 (+추가 / -삭제)
 - 다음 단계: <스크린샷 첨부 / 리뷰어 지정 / Ready for review 전환 등 권장 액션>
 ```
+
+## 무인 실행 (`--unattended`)
+
+`--unattended`가 있으면 AskUserQuestion을 부르지 않고 확인 지점마다 다음 결정을 쓴다. "중단"은 PR을 만들지 않고 멈춘 뒤 지점·사유를 보고하는 것이다.
+
+| 확인 지점 | 무인 실행의 결정 |
+|---|---|
+| 1. 커밋되지 않은 변경 | **중단** |
+| 안전 규칙: 민감 파일 | **4단계 push 전에** 검사한다 — `git diff --name-only origin/<base>...HEAD`에 민감 파일이 있으면 push하지 않고 **중단** |
+| 4. 원격 푸시 | `git push -u origin <현재 브랜치>` (force push는 하지 않음. 거부되면 중단) |
+| 6-2. 연결 이슈를 못 찾음 | 이슈 없이 진행하고 보고에 적음 (이슈·마일스톤을 만들지 않음) |
+
+끝의 보고에 `무인 실행: 완료 | 중단(<지점>: <사유>)` 한 줄을 붙인다.
 
 ## 안전 규칙
 
