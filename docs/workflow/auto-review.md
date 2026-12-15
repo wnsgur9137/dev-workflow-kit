@@ -46,9 +46,10 @@ PR 코멘트의 **첫 줄**을 다음처럼 씁니다. 문장 중간의 `/auto-r
 | `/auto-review --focus=security` | 옵션: `full` · `--mode=strict\|normal\|relaxed` · `--focus=…` · `--skip=…` · `--no-suggest` · `--no-codex` |
 
 - **요청할 수 있는 사람**: 저장소 OWNER·MEMBER·COLLABORATOR, 이 기기의 `gh` 사용자, 설정의 `allowed_users`. 그 밖의 사람·봇·**수정된** 코멘트는 반응 없이 무시합니다.
-- **진행 표시**: 받으면 👀, 게시하면 🚀. 거절·실패면 😕와 사유 답글.
+- **진행 표시**: 받으면 👀, 게시하면 🚀. 거절·실패면 😕와 사유 답글. 실패 답글에는 정해진 사유(pr-review 중단 지점·실행 오류·시간 초과)와 로그 파일 이름만 쓰고, 오류 원문은 이 기기의 로그에만 남깁니다.
+- **도중에 끝나도 이어서**: 받은 요청(👀)은 처리 기록에 저장해, 리뷰 중 재부팅·해제로 끝나도 다음 실행이 이어서 처리합니다.
 - **거절되는 경우**: 허용 목록 밖 옵션(사용법 답글), 닫힌 PR, 같은 PR을 10분 안에 다시 요청, 마지막 리뷰 이후 새 커밋 없음(`full`이면 가능), 오늘 상한 초과.
-- 같은 PR에 요청이 여러 개 쌓이면 한 번만 리뷰하고 모두 🚀를 답니다.
+- 같은 PR에 요청이 여러 개 쌓이면 한 번만 리뷰하고 모두 🚀를 답니다. 그중 `full`이 하나라도 있으면 전체를 리뷰합니다.
 
 ## 설정
 
@@ -76,7 +77,7 @@ PR 코멘트의 **첫 줄**을 다음처럼 씁니다. 문장 중간의 `/auto-r
 | `interval_sec` | 조회 주기. 바꾸면 `init`을 다시 해 plist를 새로 만들고 다시 등록합니다 |
 | `initial_review.only_new_prs` | 저장소를 처음 조회한 시각 이후에 열린 PR만 첫 리뷰 (켜자마자 밀린 PR을 모두 리뷰하지 않게) |
 | `comment_trigger.allow_association` | 비우면 나와 `allowed_users`만 요청할 수 있습니다 |
-| `review.codex` | Codex 교차 리뷰. 기본 꺼짐 — 다른 사람의 코드를 확인 없이 OpenAI로 보내지 않게 |
+| `review.codex` | Codex 교차 리뷰. 기본 꺼짐 — 다른 사람의 코드를 확인 없이 OpenAI로 보내지 않게. 켜면 Codex 절차가 쓰는 명령을 허용 도구에 자동으로 더합니다 |
 | `review.suggest` | 후순위 개선 제안. 끄면 `--no-suggest` |
 | `review.model` | 리뷰 모델(예: `sonnet`). 비우면 Claude Code 기본값 |
 | `review.allowed_tools` | `claude -p`에 허용하는 도구. 밖의 도구는 묻지 않고 거부(`--permission-mode dontAsk`) |
@@ -106,7 +107,7 @@ rm ~/Library/LaunchAgents/com.dwk.auto-review.plist
 | 경로 | 내용 |
 |---|---|
 | `~/.claude/auto-review/config.json` | 설정 |
-| `~/.claude/auto-review/state.json` | 처리 기록 (저장소별 기준 시각·코멘트 커서, PR별 리뷰함·시도·포기, 오늘 사용량) |
+| `~/.claude/auto-review/state.json` | 처리 기록 (저장소별 기준 시각·코멘트 커서, PR별 리뷰함·시도·포기, 이어서 처리할 요청, 오늘 사용량). `reset`은 실행 중이면 끝난 뒤 다시 하라고 안내합니다 |
 | `~/.claude/auto-review/logs/auto-review.log` | 실행 로그 |
 | `~/.claude/auto-review/logs/runs/` | 리뷰마다 `claude -p` 명령과 출력 |
 | `~/.claude/auto-review/work/` | `repo_dirs`가 없을 때 리뷰를 돌리는 빈 폴더 |
