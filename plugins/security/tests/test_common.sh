@@ -518,12 +518,22 @@ test_new_run_and_cleanup_script_read_retention_days_file() {
   echo 5 >"$SEC_CONF/retention-days"
   assert_status 0 "$PLUGIN_DIR/scripts/cleanup.sh" --dry-run
   assert_contains "$OUT" "지울 대상: 2개 — 5일보다 오래됨"
-  echo nope >"$SEC_CONF/retention-days"
+  # 잘못된 값이면 아무것도 지우지 않고 경고한다 — 스캔은 계속 (fail-closed, PR #65 리뷰)
+  echo 90일 >"$SEC_CONF/retention-days"
   sec_new_run code 2>"$SEC_TMP/err" || fail "sec_new_run 실패"
   assert_contains "$(cat "$SEC_TMP/err")" "보관 기간 설정 파일의 값이 잘못됐습니다"
-  assert_contains "$(cat "$SEC_LOG_FILE")" "리포트 정리 경고: 보관 기간 설정 파일의 값이 잘못됐습니다"
-  [ ! -e "$SEC_DATA/reports/$d40" ] || fail "잘못된 값이면 기본 30일로 정리해야 함"
-  [ -d "$SEC_DATA/reports/$d10" ] || fail "30일 안의 리포트를 지움"
+  assert_contains "$(cat "$SEC_TMP/err")" "오래된 리포트를 다 정리하지 못했습니다"
+  assert_contains "$(cat "$SEC_LOG_FILE")" "리포트 정리 경고: 실패: 보관 기간 설정 파일의 값이 잘못됐습니다"
+  [ -d "$SEC_DATA/reports/$d40" ] || fail "잘못된 값인데 리포트를 지움"
+  [ -d "$SEC_DATA/reports/$d10" ] || fail "잘못된 값인데 리포트를 지움"
+  assert_status 1 "$PLUGIN_DIR/scripts/cleanup.sh"
+  assert_contains "$OUT" "정리하지 못한 항목이 있습니다"
+  assert_not_contains "$OUT" "오래된 리포트가 없습니다"
+  [ -d "$SEC_DATA/reports/$d40" ] || fail "cleanup.sh 가 잘못된 값으로 지움"
+  # cleanup.sh --days-file --dry-run 은 인자 오류로 멈추고 지우지 않는다
+  rm -f "$SEC_CONF/retention-days"
+  assert_status 2 "$PLUGIN_DIR/scripts/cleanup.sh" --days-file --dry-run
+  [ -d "$SEC_DATA/reports/$d40" ] || fail "--days-file --dry-run 이 실제로 지움"
 }
 
 test_new_run_continues_when_cleanup_fails() {

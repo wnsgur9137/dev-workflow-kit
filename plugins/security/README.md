@@ -98,7 +98,7 @@
 > **0.10.0 으로 올린 뒤 첫 스캔에서 30일 지난 리포트가 바로 지워집니다 (되돌릴 수 없음)**
 > - 먼저 확인: `~/.claude/plugins/cache/dev-workflow-kit/security/<버전>/scripts/cleanup.sh --dry-run`
 > - 가장 안전한 방법: **업그레이드 전에** 남길 리포트를 `reports/` 밖의 다른 폴더로 복사하세요. 폴더 이름을 바꿔도 됩니다(`<run-id>` 형식이 아니면 건드리지 않습니다). `reports` 자체를 링크로 다른 곳에 두었다면 **그 대상 폴더도 같은 규칙으로 정리**되니, 보관용 사본은 링크 대상이 아닌 별도 폴더에 두세요
-> - 보관 기간 늘리기(1~3650일): 가장 간단한 방법은 설정 폴더에 숫자 한 줄을 쓰는 것입니다 — `echo 90 > ~/.config/dev-workflow-kit/security/retention-days`. 다음 스캔부터 바로 적용됩니다(Claude Code 를 다시 시작하지 않아도 됨). 환경변수 `DWK_SECURITY_RETENTION_DAYS` 가 있으면 그것이 우선합니다. 환경변수는 **Claude Code 가 보는 환경**에 넣어야 합니다 — `~/.claude/settings.json` 의 `"env": {"DWK_SECURITY_RETENTION_DAYS": "90"}` 또는 셸 설정 파일의 `export` 뒤 Claude Code 재시작. 스캔 출력의 "보관 기간(N일)" 으로 적용됐는지 확인할 수 있습니다
+> - 보관 기간 늘리기(1~3650일): 가장 간단한 방법은 설정 폴더에 숫자 한 줄을 쓰는 것입니다 — `echo 90 > ~/.config/dev-workflow-kit/security/retention-days`. 다음 스캔부터 바로 적용됩니다(Claude Code 를 다시 시작하지 않아도 됨). 값이 잘못되면(`90일` 등) 리포트를 지우지 않고 경고합니다. 환경변수 `DWK_SECURITY_RETENTION_DAYS` 가 있으면 그것이 우선합니다. 환경변수는 **Claude Code 가 보는 환경**에 넣어야 합니다 — `~/.claude/settings.json` 의 `"env": {"DWK_SECURITY_RETENTION_DAYS": "90"}` 또는 셸 설정 파일의 `export` 뒤 Claude Code 재시작. 스캔 출력의 "보관 기간(N일)" 으로 적용됐는지 확인할 수 있습니다
 > - 직접 정리: `cleanup.sh [--days N] [--dry-run]`. 나이는 폴더 이름의 시각으로 판정하고, 다른 이름·링크는 건드리지 않습니다. 자동 정리는 위 설정(환경변수 > `retention-days` 파일 > 30일)을 따르므로 `--days` 로 길게 잡아도 다음 스캔에서 그 기간으로 다시 정리됩니다
 
 ## 권한 설정
