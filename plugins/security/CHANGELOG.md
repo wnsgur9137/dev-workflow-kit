@@ -13,7 +13,7 @@
 ### 수정
 - scan-web 로그·근거 가림의 쿠키 가장자리 경우 세 가지를 고쳤습니다 (#36)
   - `Cookie` 값에 박힌 헤더의 값: `Cookie: a=x-cookie:b=\"SECRET\"`의 `SECRET`이 남던 문제
-  - URL 값의 `;` 뒤 꼬리: `Cookie: a=http://h/cb?code=1;SECRET`의 `SECRET`이 남던 문제. 값이 URL 이면 URL 토큰 끝까지 가립니다
+  - URL 값의 `;` 뒤 꼬리: `Cookie: a=http://h/cb?code=1;SECRET`의 `SECRET`이 남던 문제. 쿠키 값과 겹치는 토큰이 URL 이면(가리기 전 기준) 그 토큰의 첫 `=` 뒤부터 끝까지 가립니다
   - 첫 쌍이 `name=` 이 아닌 `Set-Cookie`의 접힘: `Set-Cookie: x, sid=SECRET`의 `SECRET`이 남던 문제
 
 ## [0.13.0] - 2026-12-15
