@@ -5,8 +5,10 @@
 reports 자체가 링크면 그 실제 폴더를 정리한다 — 스캔도 그 링크를 따라 쓰므로 (PR #38 리뷰 W4). 실제 경로를 한 번 해석해
 폴더 fd 로 고정하고 그 안에서만 찾고 지운다 (중간에 경로가 바뀌어도 다른 곳을 지우지 않게, 리뷰 S3).
 
-  python3 -I cleanup_reports.py <reports 폴더> [--days N] [--dry-run]
-  보관 기간: --days N > 환경변수 DWK_SECURITY_RETENTION_DAYS > 30 (1~3650)
+  python3 -I cleanup_reports.py <reports 폴더> [--days N] [--days-file 경로] [--dry-run]
+  보관 기간: --days N > 환경변수 DWK_SECURITY_RETENTION_DAYS > --days-file 의 값 > 30 (1~3650)
+    --days-file: 설정 폴더의 retention-days (common.sh 가 넘김). 첫 줄(빈 줄·# 주석 제외)의 정수. 없으면 건너뜀 —
+    환경변수는 Claude Code 를 다시 시작해야 전달되지만 파일은 다음 스캔부터 바로 적용된다 (이슈 #39 R2-W1)
   stdout: 첫 줄 "days=<N>", 이어서 지운(--dry-run 이면 지울) run-id 한 줄씩. 경고는 "!warn <내용>", 실패는 "!fail <내용>"
           (run-id 는 '!' 로 시작할 수 없어 섞이지 않는다 — 호출하는 쪽이 남는 임시 파일 없이 한 흐름으로 읽는다, 이슈 #39)
   stderr: 인자 오류·예상 못 한 예외만
@@ -27,6 +29,7 @@ ENV_DAYS = "DWK_SECURITY_RETENTION_DAYS"
 RUN_ID = re.compile(r"([0-9]{8})-([0-9]{6})-(?:code|app|web)(?:-(?:[2-9]|[1-9][0-9]{1,2}|1000))?")
 DAYS = re.compile(r"[0-9]{1,4}")
 FUTURE_SLACK = _dt.timedelta(days=1)
+DAYS_FILE_MAX = 4096
 
 
 def run_time(name: str):
@@ -43,6 +46,34 @@ def parse_days(v):
     if v is None or not DAYS.fullmatch(v) or not 1 <= int(v) <= MAX_DAYS:
         return None
     return int(v)
+
+
+def read_days_file(path):
+    """(값, 경고) — 파일이 없으면 (None, None). 일반 파일이 아니거나 값이 잘못되면 (None, 경고)."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError as e:
+        return None, f"보관 기간 설정 파일을 읽을 수 없습니다: {path} ({e.__class__.__name__})"
+    if not stat.S_ISREG(st.st_mode):          # FIFO 등에서 읽기가 멈추지 않게
+        return None, f"보관 기간 설정 파일이 일반 파일이 아닙니다: {path}"
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(DAYS_FILE_MAX + 1)
+    except OSError as e:
+        return None, f"보관 기간 설정 파일을 읽을 수 없습니다: {path} ({e.__class__.__name__})"
+    value = None
+    if len(raw) <= DAYS_FILE_MAX:
+        for line in raw.decode("utf-8", "replace").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                value = line
+                break
+    days = parse_days(value)
+    if days is None:
+        return None, f"보관 기간 설정 파일의 값이 잘못됐습니다(1~{MAX_DAYS} 정수 한 줄): {path}"
+    return days, None
 
 
 def expired(names, is_dir, days: int, now=None, warn=None):
@@ -105,7 +136,7 @@ def _remove(fd, name):
 
 def main(argv, now=None, environ=None):
     environ = os.environ if environ is None else environ
-    args, days, dry = [], None, False
+    args, days, dry, days_file = [], None, False, None
     it = iter(argv)
     for a in it:
         if a == "--dry-run":
@@ -116,6 +147,11 @@ def main(argv, now=None, environ=None):
             if days is None:
                 print(f"--days 는 1~{MAX_DAYS} 사이의 정수입니다: {v!r}", file=sys.stderr)
                 return 2
+        elif a == "--days-file":
+            days_file = next(it, "")
+            if not days_file:
+                print("--days-file 에 경로가 없습니다", file=sys.stderr)
+                return 2
         elif a.startswith("-"):
             print(f"알 수 없는 인자: {a}", file=sys.stderr)
             return 2
@@ -124,15 +160,23 @@ def main(argv, now=None, environ=None):
     if len(args) != 1:
         print("사용: cleanup_reports.py <reports 폴더> [--days N] [--dry-run]", file=sys.stderr)
         return 2
-    bad_env = None
+    warns = []
     if days is None:
         env = environ.get(ENV_DAYS)
-        days = parse_days(env) if env is not None else DEFAULT_DAYS
-        if days is None:
-            bad_env, days = env, DEFAULT_DAYS
+        if env is not None:
+            days = parse_days(env)
+            if days is None:
+                warns.append(f"{ENV_DAYS} 값이 잘못됐습니다(1~{MAX_DAYS} 정수): {env!r} — 기본 {DEFAULT_DAYS}일로 정리합니다")
+                days = DEFAULT_DAYS
+    if days is None and days_file:
+        days, w = read_days_file(days_file)
+        if w:
+            warns.append(f"{w} — 기본 {DEFAULT_DAYS}일로 정리합니다")
+    if days is None:
+        days = DEFAULT_DAYS
     print(f"days={days}")
-    if bad_env is not None:
-        print(f"!warn {ENV_DAYS} 값이 잘못됐습니다(1~{MAX_DAYS} 정수): {bad_env!r} — 기본 {DEFAULT_DAYS}일로 정리합니다")
+    for w in warns:
+        print("!warn " + w)
     if not os.path.lexists(args[0]):
         return 0          # 아직 스캔한 적 없음
     root = os.path.realpath(args[0])

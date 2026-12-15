@@ -71,7 +71,7 @@ sec_init_dirs() {
 # shellcheck disable=SC2120  # 인자는 cleanup.sh 가 넘긴다 (자동 정리는 인자 없이)
 sec_cleanup_run() {
   local out line nl=$'\n'
-  out=$(python3 -I "$SEC_PLUGIN/scripts/lib/cleanup_reports.py" "$SEC_DATA/reports" "$@" 2>&1)
+  out=$(python3 -I "$SEC_PLUGIN/scripts/lib/cleanup_reports.py" "$SEC_DATA/reports" --days-file "$SEC_CONF/retention-days" "$@" 2>&1)
   SEC_CLEAN_RC=$?
   SEC_CLEAN_DAYS="" SEC_CLEANED="" SEC_CLEAN_WARN=""
   while IFS= read -r line; do
@@ -90,7 +90,7 @@ $out
 EOF_CLEAN
 }
 
-# sec_cleanup_reports — 보관 기간(기본 30일, DWK_SECURITY_RETENTION_DAYS)이 지난 리포트를 지운다
+# sec_cleanup_reports — 보관 기간(기본 30일, DWK_SECURITY_RETENTION_DAYS 또는 $SEC_CONF/retention-days)이 지난 리포트를 지운다
 #   스캔마다 자동, scripts/cleanup.sh 와 같은 규칙. 실패해도 스캔은 계속한다 — 경고만 낸다.
 #   지운 run-id 와 경고·실패는 sec_new_run 이 새 run.log 에 적는다 (PR #38 리뷰 N1, 이슈 #39)
 sec_cleanup_reports() {

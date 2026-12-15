@@ -500,6 +500,32 @@ test_new_run_removes_reports_past_retention() {
   assert_contains "$(cat "$SEC_TMP/err")" "보관 기간(30일)이 지난 리포트 1개를 지웠습니다"
 }
 
+# 이슈 #39 R2-W1: 설정 폴더의 retention-days 파일로 보관 기간을 정한다 (환경변수가 우선, cleanup.sh 도 같은 값)
+test_new_run_and_cleanup_script_read_retention_days_file() {
+  load_common
+  unset DWK_SECURITY_RETENTION_DAYS
+  sec_init_dirs
+  local d10 d40
+  d10=$(_run_id_days_ago 10 code)
+  d40=$(_run_id_days_ago 40 app)
+  mkdir -p "$SEC_DATA/reports/$d10/raw" "$SEC_DATA/reports/$d40/raw"
+  printf '# 보관 기간(일)\n60\n' >"$SEC_CONF/retention-days"
+  sec_new_run web 2>"$SEC_TMP/err" || fail "sec_new_run 실패"
+  [ -d "$SEC_DATA/reports/$d40" ] || fail "파일의 60일을 따르지 않고 40일 리포트를 지움"
+  assert_not_contains "$(cat "$SEC_TMP/err")" "경고"
+  DWK_SECURITY_RETENTION_DAYS=20 assert_status 0 "$PLUGIN_DIR/scripts/cleanup.sh" --dry-run
+  assert_contains "$OUT" "지울 대상: 1개 — 20일보다 오래됨"     # 환경변수 우선
+  echo 5 >"$SEC_CONF/retention-days"
+  assert_status 0 "$PLUGIN_DIR/scripts/cleanup.sh" --dry-run
+  assert_contains "$OUT" "지울 대상: 2개 — 5일보다 오래됨"
+  echo nope >"$SEC_CONF/retention-days"
+  sec_new_run code 2>"$SEC_TMP/err" || fail "sec_new_run 실패"
+  assert_contains "$(cat "$SEC_TMP/err")" "보관 기간 설정 파일의 값이 잘못됐습니다"
+  assert_contains "$(cat "$SEC_LOG_FILE")" "리포트 정리 경고: 보관 기간 설정 파일의 값이 잘못됐습니다"
+  [ ! -e "$SEC_DATA/reports/$d40" ] || fail "잘못된 값이면 기본 30일로 정리해야 함"
+  [ -d "$SEC_DATA/reports/$d10" ] || fail "30일 안의 리포트를 지움"
+}
+
 test_new_run_continues_when_cleanup_fails() {
   load_common
   sec_init_dirs
