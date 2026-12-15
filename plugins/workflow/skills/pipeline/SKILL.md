@@ -1,7 +1,7 @@
 ---
 name: pipeline
 description: 작업 파악부터 병합까지 14단계 파이프라인을 수행합니다 (이슈 선택 → 설계 확인 → 기획서·디자인 → 개발 → commit → Draft PR → 리뷰 → 반영 → Ready·CI → 병합). --no-issue로 이슈 없이 구현~병합만 할 수 있습니다.
-argument-hint: "[이슈번호 | --no-issue \"작업 설명\"] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [--unattended] [-h|--help]"
+argument-hint: "[이슈번호 | --no-issue \"작업 설명\"] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [--gate=\"<명령>\"] [--unattended] [-h|--help]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill, WebFetch
 ---
 
@@ -46,6 +46,7 @@ GitHub 작업은 `gh` CLI로 한다(`gh auth status`로 인증 확인). `gh`를 
 - `--no-cleanup`: 병합 후 브랜치 삭제 생략
 - `--post`: 병합 후 진행 문서 갱신·실기기 체크리스트 출력까지 수행
 - `--no-codex`: 11단계 `/pr-review`의 Codex 교차 리뷰를 끈다 (그대로 전달)
+- `--gate="<명령>"`: 게이트 명령을 지정한다. 원칙 C의 1~3보다 우선한다. 호출자(`/orchestrate`)가 사용자에게 받은 게이트를 무인 일꾼에게 넘길 때 쓴다
 - `--unattended`: **무인 실행.** 사용자에게 묻지 않고, 아래 [무인 실행](#d-무인-실행---unattended) 절의 결정으로 진행하거나 멈춘다. 9~12단계의 `/commit`·`/create-pr`·`/pr-review`·`/apply-review`에도 `--unattended`를 넘긴다. 서브에이전트·`codex exec`처럼 사람이 답할 수 없는 곳에서 돌릴 때 쓴다. **없으면 모든 확인 지점에서 지금처럼 묻는다**
 - `-h`, `--help`: 도움말 출력 후 종료
 
@@ -87,6 +88,7 @@ Example: /pipeline
   --no-cleanup   병합 후 브랜치 삭제 생략
   --post         병합 후 진행 문서 갱신·실기기 체크리스트
   --no-codex     11단계의 Codex 교차 리뷰 끄기 (기본: 실행, 사용 불가면 생략)
+  --gate="<cmd>" 게이트 명령 지정 (규약·CI 추출보다 우선)
   --unattended   무인 실행: 묻지 않고 정해진 결정으로 진행, 판단이 필요하면 중단
                  (commit·create-pr·pr-review·apply-review에도 전달. 서브에이전트 실행용)
   -h, --help     이 도움말
@@ -227,6 +229,7 @@ env -u GITHUB_TOKEN GH_TOKEN="$OCTO_ORG_GITHUB_TOKEN" gh issue list --repo <owne
 
 ### 게이트(검증 명령) 정하기
 
+0. `--gate`가 있으면 그 명령을 쓴다(아래 1~3을 건너뛴다).
 1. 규약의 area별 게이트 표가 있으면 그것을 쓴다.
 2. 없으면 `.github/workflows/*.yml`을 읽어 **CI가 실제로 실행하는 스텝**을 추출한다. 스텝의 `name:`으로 두 종류로 나눈다.
 
@@ -417,7 +420,8 @@ git add <기획서 경로>
 1. apply-review 절차를 **Step 8(검증)까지** 그 skill의 무인 실행 결정으로 따른다. Step 9(커밋·push)와 Step 10(답글)은 아직 하지 않는다.
 2. 게이트를 돌린다(8단계와 같은 검증 명령). 실패하면 고치고 다시 돌린다. 20회를 넘으면 **커밋·push·답글 없이 중단**한다. 이때 보고에 "워킹트리에 남은 반영 변경을 정리(고쳐서 커밋하거나 되돌림)한 뒤 재개"를 적는다 — 그대로 `--from=12 --unattended`로 재개하면 dirty 검사에 걸린다.
 3. 반영과 게이트 수정으로 바뀐 파일을 경로를 지정해 스테이징하고 `/commit --unattended --no-split`으로 **커밋 하나**로 만든 뒤 push한다(거부되면 중단, force push 금지). **바뀐 파일이 없으면**(반영할 지적이 0건이거나 모두 DISAGREE·SKIP) 커밋·push를 건너뛴다 — `/commit`을 부르지 않는다.
-4. apply-review Step 10(답글, 무인 결정: 확인 없이 게시)과 Step 11(기록)을 이어서 한다. **3에서 push한 커밋을 apply-review Step 9의 커밋·push로 본다**(apply-review의 "Step 9에서 커밋하지 않았다면" 조건에 걸리지 않는다). 답글의 커밋은 이 커밋이다. 3에서 커밋을 건너뛰었으면 반영한 것이 없으므로 미반영 사유 답글(`reply_not_applied`)과 기록만 남긴다. 리뷰 코멘트가 0건이면 apply-review는 "반영할 리뷰 코멘트가 없습니다"로 끝나는데, 이것은 중단이 아니라 정상 종료로 보고 13단계로 간다.
+4. apply-review Step 10(답글, 무인 결정: 확인 없이 게시)과 Step 11(기록)을 이어서 한다. **3에서 push한 커밋을 apply-review Step 9의 커밋·push로 본다**(apply-review의 "Step 9에서 커밋하지 않았다면" 조건에 걸리지 않는다). 답글의 커밋은 이 커밋이다. 3에서 커밋을 건너뛰었으면 반영한 것이 없으므로 미반영 사유 답글(`reply_not_applied`)과 기록만 남긴다. 리뷰 코멘트가 0건이면 apply-review는 "반영할 리뷰 코멘트가 없습니다"로 끝나는데, 이것은 중단이 아니라 정상 종료로 보고, 5의 코멘트를 남긴 뒤 13단계로 간다.
+5. 아래의 `## 리뷰 반영 내역` 코멘트는 **반영한 것이 없어도** 남긴다("반영할 지적 없음" 또는 미반영 사유). 이 코멘트가 "반영 완료" 판정(원칙 B)의 근거라서, 없으면 `--from=13`으로 이어 갈 수 없다(`/orchestrate`가 병합 단계에서 그렇게 부른다).
 
 - CRITICAL·WARNING은 반영한다. SUGGESTION은 판단하되 **미반영 사유를 남긴다**. 출처(Claude·Codex)와 관계없이 같은 기준이다.
 - 11단계 코멘트는 작성자 본인 계정으로 달리지만, `dwk:reviewer` 표식이 있어 `/apply-review`가 반영 대상에 넣는다.

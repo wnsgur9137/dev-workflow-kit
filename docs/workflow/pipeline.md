@@ -20,7 +20,7 @@ tags: [workflow, command]
 ## 사용법
 
 ```
-/pipeline [이슈번호] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [--unattended] [-h|--help]
+/pipeline [이슈번호] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [--gate="<명령>"] [--unattended] [-h|--help]
 /pipeline --no-issue "작업 설명" [options]
 ```
 
@@ -50,6 +50,7 @@ tags: [workflow, command]
 | `--no-cleanup` | 병합 후 브랜치 삭제 생략 |
 | `--post` | 병합 후 진행 문서 갱신·실기기 체크리스트 출력 |
 | `--no-codex` | 11단계 `/pr-review`의 [Codex 교차 리뷰](pr-review.md#codex-교차-리뷰)를 끔 |
+| `--gate="<명령>"` | 게이트 명령 지정. 규약·CI에서 찾는 것보다 우선 ([`/orchestrate`](orchestrate.md)가 일꾼에게 넘김) |
 | `--unattended` | [무인 실행](#무인-실행): 묻지 않고 정해진 결정으로 진행하고, 사람이 정할 일이 나오면 중단. `/commit`·`/create-pr`·`/pr-review`·`/apply-review`에도 넘김 |
 | `-h`, `--help` | 도움말을 출력하고 종료 |
 

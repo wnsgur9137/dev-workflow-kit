@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-15
+
+### 추가
+- 새 skill `orchestrate`: 여러 이슈를 병렬로 진행합니다. `analyze-prd` 설계서의 태스크(또는 이슈 목록·상위 이슈)를 이슈·상위 이슈·sub-issue·blocked-by로 만들고, 의존과 예상 변경 파일 겹침으로 묶음을 나눕니다. 이슈마다 별도 worktree에서 `pipeline --stop-at=12 --unattended` 일꾼을 동시에(기본 3개) 돌리고, 끝난 PR을 묶음마다 한 번 확인받아 base 따라잡기·게이트·Ready·CI를 거쳐 차례로 병합합니다. 기획서는 묶음마다 PR 하나로 먼저 병합합니다. 멈춘 이슈는 "막힘" 라벨(또는 표식 코멘트)로 남겨 자동으로 다시 돌리지 않고 `--retry`로 다시 맡깁니다. 상태 파일 없이 `--parent=<상위 이슈>`로 이어받습니다. 설계: ADR-010.
+
+### 변경
+- `pipeline`: `--gate="<명령>"`으로 게이트를 지정할 수 있습니다(규약·CI 추출보다 우선, `orchestrate`가 사용자에게 받은 게이트를 일꾼에게 넘김).
+- `pipeline`: 무인 12단계는 반영한 것이 없어도 `## 리뷰 반영 내역` 코멘트를 남깁니다(`--from=13`으로 이어 갈 근거).
+- `commit`: 커밋이 5개 미만이면 gitmoji 기본값(ON)을 컨벤션 판별보다 먼저 적용하고, 언어를 정할 수 없으면 README의 언어를 따릅니다. 무인 실행이 중단하면 `⛔ 커밋하지 않음` 보고(지점·사유·사람이 확인할 것)를 냅니다. 특정 저장소 설명이 남아 있던 문장을 지웠습니다.
+
 ## [3.2.0] - 2026-12-15
 
 ### 추가
@@ -114,7 +124,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.2.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.3.0...HEAD
+[3.3.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.3.0
 [3.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.2.0
 [3.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.1.0
 [3.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.0.0
