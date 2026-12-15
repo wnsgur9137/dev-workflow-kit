@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-15
+
 ### 추가
 - 새 skill `orchestrate`: 여러 이슈를 병렬로 진행합니다. `analyze-prd` 설계서의 태스크(또는 이슈 목록·상위 이슈)를 이슈·상위 이슈·sub-issue·blocked-by로 만들고, 의존과 예상 변경 파일 겹침으로 묶음을 나눕니다. 이슈마다 별도 worktree에서 `pipeline --stop-at=12 --unattended` 일꾼을 동시에(기본 3개) 돌리고, 끝난 PR을 묶음마다 한 번 확인받아 base 따라잡기·게이트·Ready·CI를 거쳐 차례로 병합합니다. 기획서는 묶음마다 PR 하나로 먼저 병합합니다. 멈춘 이슈는 "막힘" 라벨(또는 표식 코멘트)로 남겨 자동으로 다시 돌리지 않고 `--retry`로 다시 맡깁니다. 상태 파일 없이 `--parent=<상위 이슈>`로 이어받습니다. 설계: ADR-010.
 
@@ -122,7 +124,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.2.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.3.0...HEAD
+[3.3.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.3.0
 [3.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.2.0
 [3.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.1.0
 [3.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.0.0
