@@ -203,6 +203,12 @@ _LINE_END = re.compile(r"[\r\n]|\\[rn]")
 _VALUE_END = re.compile(r'[; \t\r\n]|\\[rn"]')
 _DQ = re.compile('"')
 _ESC_DQ = re.compile(r'\\"')
+# 쌍 뒤 다음 쌍 후보까지 건너뛸 글자가 끝나는 곳 — 캐시해서 긴 공백 꼬리를 헤더마다 다시 읽지 않는다 (이슈 #36 R3-S1)
+_PAIR_GAP_END = re.compile(r"[^ \t;,]")
+# 값 안의 URL 단서 — 값이 이것을 담으면 구분자(';')를 넘어 URL 토큰 끝까지 가린다 (이슈 #36, PR #46 1차 S3)
+_URL_HINT = re.compile(r"//|\?")
+# URL 토큰이 끝나는 곳 — _TOKEN 이 받지 않는 글자 또는 이스케이프된 줄바꿈·따옴표
+_TOKEN_END = re.compile(r"[\s\"'<>()`]|\\[rn\"]")
 
 
 def _redact_token(tok: str, depth: int = 0) -> str:
@@ -248,9 +254,11 @@ def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders
     (6차 R6-W1: 'a=1 b=…'·'a=1, b=…'). 값은 따옴표(또는 JSON 이스케이프 '\\"') 통째, 아니면 구분자·이스케이프 줄바꿈·'\\"' 앞까지
     (5차 R5-S2)."""
     n, spans = len(t), []
+    val_end, dq_end, edq_end, gap_end, url_hint, tok_end = finders
 
-    def skip(j, chars=" \t"):
-        while j < n and t[j] in chars:
+    def skip(j):
+        # 쌍 시작·'=' 뒤의 짧은 공백 — not_blank 찾기를 쓰면 이름 끝 뒤 조회와 번갈아 캐시가 깨져 이차가 된다
+        while j < n and t[j] in " \t":
             j += 1
         return j
     while True:
@@ -266,7 +274,6 @@ def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders
         v = skip(k + 1)
         # 값 끝은 캐시한 찾기로 구한다 — 같은 긴 값 안에서 시작하는 헤더 여럿이 같은 끝을 다시 한 글자씩 읽지 않아 선형이다.
         # 값을 다음 헤더 앞에서 끊지 않는다 — 값에 'cookie:' 글자가 정당하게 들어가면 꼬리와 뒤 쌍이 노출된다 (PR #46 2차 리뷰 R2-W1)
-        val_end, dq_end, edq_end = finders
         if t.startswith('"', v) or t.startswith('\\"', v):
             q = '"' if t[v] == '"' else '\\"'
             e = (dq_end if q == '"' else edq_end)(v + len(q))
@@ -275,10 +282,14 @@ def _cookie_pairs(t: str, name_end, not_blank, i: int, first_only: bool, finders
             # ',' 는 값에 남긴다(_VALUE_END 에 없음) — 값 안 ','(비표준)에서 끊으면 뒤쪽이 이름 후보로 밀려 노출된다.
             # 'a=1, b=…' 은 공백 구분으로 잡힌다
             e = val_end(v)
+            # 값이 URL 이면(';' 가 질의 구분자일 수 있다) URL 토큰 끝까지 가린다 — 'a=http://h/cb?code=1;SECRET' 의 꼬리가
+            # 쿠키 가림 뒤 URL 문맥을 잃어 남지 않게 (이슈 #36, PR #46 1차 S3). 찾기는 캐시해 선형이다
+            if url_hint(v) < e:
+                e = max(e, tok_end(v))
         spans.append((v, e))
         if first_only:
             return spans, e
-        i = skip(e, " \t;,")      # 다음 쌍 후보 — 'name=' 이 아니면 위에서 멈춘다
+        i = gap_end(e)            # 다음 쌍 후보 — 'name=' 이 아니면 위에서 멈춘다 (캐시: 긴 공백 꼬리를 다시 읽지 않음)
         if i == e or i >= n:
             return spans, e
 
@@ -313,7 +324,8 @@ def _mask_cookies(t: str) -> str:
         return t
     name_end, not_blank, line_end = _NextFinder(t, _NAME_END), _NextFinder(t, _NOT_BLANK), _NextFinder(t, _LINE_END)
     next_hdr = _NextFinder(t, _COOKIE_HDR)
-    finders = (_NextFinder(t, _VALUE_END), _NextFinder(t, _DQ), _NextFinder(t, _ESC_DQ))
+    finders = (_NextFinder(t, _VALUE_END), _NextFinder(t, _DQ), _NextFinder(t, _ESC_DQ), _NextFinder(t, _PAIR_GAP_END),
+               _NextFinder(t, _URL_HINT), _NextFinder(t, _TOKEN_END))
     found, pos = [], 0
     while m:
         is_set = m.group(1).lower() == "set-cookie"
@@ -323,9 +335,18 @@ def _mask_cookies(t: str) -> str:
             # 훑기는 다음 헤더 앞에서 멈춘다 — 첫 값의 끝부터 보면 공백 없이 이어진 헤더('Set-Cookie:a=Set-Cookie:a=…')가
             # 모두 같은 값 끝 뒤의 긴 꼬리를 다시 훑어 이차 시간이 된다 (PR #46 3차 리뷰 R3-N1)
             spans += _folded_cookies(t, name_end, not_blank, line_end, next_hdr, spans[0][0], finders)
+        elif is_set:
+            # 첫 쌍이 'name=' 이 아니어도('Set-Cookie: x, sid=…', 깨진 헤더) 접힌 쿠키를 찾는다 (이슈 #36, PR #46 리뷰 후속)
+            spans = _folded_cookies(t, name_end, not_blank, line_end, next_hdr, m.end(), finders)
         # Set-Cookie 는 다음 헤더를 첫 값의 시작부터 찾는다 — 값에 공백 없이 붙은 헤더('a=Set-Cookie: sid=…')를 건너뛰지 않게
         # (이슈 #36 R8-S1). 값 끝을 캐시하므로 다시 훑어도 선형이다. Cookie 는 뒤 쌍을 모두 읽으므로 읽은 끝부터 찾는다
-        pos = spans[0][0] if (is_set and spans) else pos
+        if is_set and spans:
+            pos = spans[0][0]
+        elif spans and next_hdr(spans[-1][0]) < spans[-1][1]:
+            # Cookie 의 마지막 값 안에 헤더가 박혀 있으면 거기서 다시 찾는다 — 'a=x-cookie:b=\\"SECRET\\"' 처럼 바깥 값이
+            # 안쪽 헤더의 값보다 먼저 끝나면 그 꼬리가 남는다 (이슈 #36, PR #46 리뷰 R3-S1). 앞 값에 박힌 헤더는 바깥 쌍 읽기가
+            # 그 뒤를 이어 가리므로 마지막 값만 본다. 값 끝·쌍 사이 공백을 캐시해 헤더가 반복돼도 선형이다
+            pos = next_hdr(spans[-1][0])
         pos = max(pos, m.end())
         found += [s for s in spans if s[1] > s[0]]
         m = _COOKIE_HDR.search(t, pos)
