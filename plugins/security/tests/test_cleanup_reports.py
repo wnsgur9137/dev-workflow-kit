@@ -184,10 +184,56 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual((rc, first, names), (0, "days=30", [rid(45, kind="app")]))
         self.assertIn(c.ENV_DAYS, err)
 
+    def test_days_file_is_used_after_env_and_bad_values_fall_back(self):
+        # 설정 폴더의 retention-days 파일 (이슈 #39 R2-W1): --days > 환경변수 > 파일 > 30
+        conf = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, conf, True)
+        f = os.path.join(conf, "retention-days")
+        self.mk(rid(8))
+        self.mk(rid(45, kind="app"))
+
+        def with_file(text, environ=None, extra=()):
+            with open(f, "w") as h:
+                h.write(text)
+            return run([self.d, "--dry-run", "--days-file", f, *extra], environ=environ)
+
+        self.assertEqual(with_file("# 보관 기간\n\n  7  \n90\n")[1:3], (sorted([rid(8), rid(45, kind="app")]), "days=7"))
+        self.assertEqual(with_file("60")[1:3], ([], "days=60"))
+        self.assertEqual(with_file("60", environ={c.ENV_DAYS: "7"})[2], "days=7")      # 환경변수 우선
+        self.assertEqual(with_file("60", extra=("--days", "40"))[1:3], ([rid(45, kind="app")], "days=40"))
+        # 환경변수가 잘못되면 파일로 넘어가지 않고 기본값 (기존 동작 유지)
+        rc, _, first, err = with_file("7", environ={c.ENV_DAYS: "x"})
+        self.assertEqual((rc, first), (0, "days=30"))
+        self.assertIn(c.ENV_DAYS, err)
+        # 잘못된 값이면 30일로 지우지 않고 아무것도 지우지 않는다 (fail-closed, PR #65 리뷰)
+        for bad in ("0", "abc", "90일", "90 # 석 달", "3651", "# 주석만\n", "", "٣٠", "7" + " " * 5000):
+            rc, names, first, err = with_file(bad)
+            self.assertEqual((rc, first, names), (1, "days=?", []), repr(bad[:20]))
+            self.assertIn("보관 기간 설정 파일의 값이 잘못됐습니다", err, repr(bad[:20]))
+            self.assertIn("지우지 않았습니다", err, repr(bad[:20]))
+        rc, names, _, _ = run([self.d, "--days-file", f])                               # dry-run 이 아니어도 지우지 않음
+        self.assertEqual((rc, names), (1, []))
+        self.assertTrue(os.path.isdir(os.path.join(self.d, rid(45, kind="app"))))
+        os.remove(f)
+        rc, names, first, err = run([self.d, "--dry-run", "--days-file", f])          # 파일 없음 — 경고 없이 30일
+        self.assertEqual((rc, first, err.strip()), (0, "days=30", ""))
+        os.mkfifo(f)                                                                    # 읽다 멈추지 않는다
+        rc, _, first, err = run([self.d, "--dry-run", "--days-file", f])
+        self.assertEqual((rc, first), (1, "days=?"))
+        self.assertIn("일반 파일이 아닙니다", err)
+
     def test_bad_arguments(self):
         for bad in (["--days", "0"], ["--days", "x"], ["--days", "3651"], ["--days"], ["--days", "³"], ["--days", "٣٠"],
-                    ["--force"], [], [self.d, "extra"]):
+                    ["--force"], [], [self.d, "extra"], ["--days-file"], ["--days-file", "--dry-run"], ["--days-file", "-x"]):
             self.assertEqual(run(([self.d] if bad and bad[0] != self.d else []) + bad)[0], 2, bad)
+
+    def test_days_file_without_path_does_not_swallow_dry_run(self):
+        # cleanup.sh --days-file --dry-run: --dry-run 을 경로로 먹어 실제로 지우면 안 된다 (PR #65 리뷰)
+        old = self.mk(rid(45))
+        rc, names, _, err = run([self.d, "--days-file", "/none", "--days-file", "--dry-run"])
+        self.assertEqual((rc, names), (2, []))
+        self.assertTrue(os.path.isdir(old))
+        self.assertIn("--days-file", err)
 
     def test_future_names_warn_and_missing_root_is_fine(self):
         self.mk(rid(-5))

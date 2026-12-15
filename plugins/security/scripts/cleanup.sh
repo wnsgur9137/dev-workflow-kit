@@ -3,8 +3,9 @@
 # 스캔할 때마다 자동으로도 실행된다(common.sh sec_new_run). 외부와 통신하지 않는다.
 #
 # 사용: cleanup.sh [--days N] [--dry-run]
-#   --days N    N일(1~3650)보다 오래된 리포트를 지운다 (기본: DWK_SECURITY_RETENTION_DAYS, 없으면 30)
-#               자동 정리는 DWK_SECURITY_RETENTION_DAYS 를 따르므로, 더 오래 남기려면 그 환경변수를 바꾼다
+#   --days N    N일(1~3650)보다 오래된 리포트를 지운다
+#               (기본: DWK_SECURITY_RETENTION_DAYS > ~/.config/dev-workflow-kit/security/retention-days > 30)
+#               자동 정리도 같은 기본값을 따르므로, 더 오래 남기려면 그 환경변수나 파일을 바꾼다
 #   --dry-run   지우지 않고 지울 대상만 보여 준다
 #
 #   docs/security/04 보안/시크릿 처리.md (4. 리포트 보관)
@@ -18,7 +19,7 @@ SELF_DIR="$(cd -P "$(dirname "$0")" && pwd -P)"
 for arg in "$@"; do
   case "$arg" in
     -h | --help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
   esac
