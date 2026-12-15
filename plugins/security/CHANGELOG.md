@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-15
+
+### 추가
+- 리포트 보관 기간을 설정 폴더의 `retention-days` 파일(숫자 한 줄, 기본 경로 `~/.config/dev-workflow-kit/security/retention-days`)에서도 읽습니다. 환경변수와 달리 Claude Code 를 다시 시작하지 않아도 다음 스캔부터 적용됩니다. 우선순위는 `--days` > `DWK_SECURITY_RETENTION_DAYS` > `retention-days` > 30일입니다. 값이 잘못되면 경고하고 30일로 정리합니다 (#39)
+
 ## [0.12.1] - 2026-11-23
 
 ### 추가
@@ -118,7 +123,8 @@
 ### 추가
 - 마켓플레이스에 security 플러그인 등록(기능 없음).
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/security--v0.12.1...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/security--v0.13.0...HEAD
+[0.13.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/security--v0.13.0
 [0.12.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/security--v0.12.1
 [0.12.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/security--v0.12.0
 [0.11.2]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/security--v0.11.2
