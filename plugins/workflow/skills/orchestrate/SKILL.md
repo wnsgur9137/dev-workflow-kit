@@ -169,8 +169,8 @@ gh issue edit <n> -R <owner>/<repo> --add-blocked-by <m>                        
 | 완료 | 용어의 "완료" | 건너뜀 |
 | 중단(사람 대기) | 중단 표시가 있고 `--retry`에 없음 | 건너뜀(보고) |
 | 보류 | 용어의 "보류" | 건너뜀(보고) |
-| 병합 대기 | PR이 있고, **가장 최근** 리뷰 Summary(`## Review Summary`)보다 뒤에 `## 리뷰 반영 내역` 코멘트가 있음 | 4단계로 |
-| 진행 중 | 브랜치나 PR이 있지만 병합 대기가 아님 | 3단계 |
+| 병합 대기 | PR이 있고, **가장 최근** 리뷰 Summary(`## Review Summary`)보다 뒤에 `## 리뷰 반영 내역` 코멘트가 있고, 그 코멘트보다 뒤에 push된 커밋이 없음(PR head 커밋의 `committedDate` ≤ 코멘트 시각) | 4단계로 |
+| 진행 중 | 브랜치나 PR이 있지만 병합 대기가 아님 | 3단계. 단 반영 내역 뒤에 커밋이 있으면(리뷰·확인을 거치지 않은 변경) 맡기지 않고 **중단 표시** |
 | 시작 전 | 브랜치·PR 없음 | 3단계 |
 
 **기획서** — 실행 매트릭스가 6단계(기획서)를 요구하는 이슈가 묶음에 있고 기획서가 아직 base에 없으면, 그 이슈들의 기획서를 **PR 하나**로 먼저 병합한다.
@@ -183,7 +183,9 @@ gh issue edit <n> -R <owner>/<repo> --add-blocked-by <m>                        
 묶음의 시작 전·진행 중 이슈를 `--parallel`개씩 일꾼에게 맡긴다. 하나가 끝나면 같은 묶음의 다음 이슈를 바로 넣는다. 맡기기 직전마다:
 
 1. `git fetch origin` (이 세션에서 한 번. worktree는 원격 ref를 공유하므로 일꾼은 fetch하지 않는다 — 동시에 fetch하면 ref 락이 부딪힌다).
-2. **남은 worktree 정리** — `git worktree list --porcelain`에서 그 이슈의 브랜치가 체크아웃된 worktree가 있으면, clean하면 `git worktree remove <경로>`로 지우고, dirty하면 맡기지 않고 **중단 표시**를 한다(남은 변경은 사람이 정한다).
+2. **남은 worktree 정리** — `git worktree list --porcelain`에서 그 이슈의 브랜치가 체크아웃된 worktree가 있으면:
+   - **오케스트레이터가 만든 worktree**(Claude Code 서브에이전트의 `<저장소>/.claude/worktrees/` 아래, Codex 경로의 `<W>/wt-<N>`)이고 clean하면 `git worktree remove <경로>`로 지운다.
+   - dirty하거나, **그 밖의 경로**(사람이 직접 만든 worktree일 수 있다 — ignore된 `.env`·로컬 설정은 clean 판정에 들어가지 않아 지우면 함께 사라진다)면 지우지 않고 경로를 보고하며 그 이슈에 **중단 표시**를 한다.
 
 ### 일꾼 실행
 
@@ -226,7 +228,7 @@ force push·base 직접 커밋·병합은 하지 않는다. pipeline이 중단�
 묶음의 일꾼이 모두 끝나면(또는 이어받은 세션에서 병합 대기 이슈가 있으면) 표를 보여 준다.
 
 ```
-| 이슈 | PR | 상태 | 리뷰(C/W/S) | 미반영 CRITICAL·WARNING | 병합 순서 |
+| 이슈 | PR | head SHA | 상태 | 리뷰(C/W/S) | 미반영 CRITICAL·WARNING | 병합 순서 |
 ```
 
 - **미반영 CRITICAL·WARNING**은 GitHub에서 센다(형식의 정본은 `templates/review/templates.md` > `comment_format`과 `templates/apply-review/templates.md` > `reply_applied`).
@@ -235,6 +237,7 @@ force push·base 직접 커밋·병합은 하지 않는다. pipeline이 중단�
   - 셀 수 없으면(형식이 다름·조회 실패) 그 PR은 후보에서 뺀다.
 - **병합 후보**: 병합 대기이고, 미반영 CRITICAL이 0이고 미반영 WARNING이 없는 PR(`/pipeline` 14단계 `critical` 기준). 후보가 아닌 PR은 이유와 함께 표에 남기고 병합하지 않는다(Draft로 두고 **중단 표시**).
 - 병합 순서: 의존 순서, 같으면 이슈 번호 순.
+- **head SHA**: 표를 만들 때의 PR head(`gh pr view <P> --json headRefOid`). 4.1의 확인은 **이 SHA에 대한** 확인이다.
 
 `AskUserQuestion` — **후보 전체 병합 (Recommended)** / **일부 제외** / **병합하지 않고 멈춤**. "일부 제외"면 제외할 PR을 고르게 한다(4개 이하 개별, 넘으면 4개씩 나눠 묻는다). 제외한 PR에는 **중단 표시**(사유: 사용자가 병합에서 제외)를 한다. "병합하지 않고 멈춤"이면 병합 없이 최종 보고로 간다(다시 부르면 이어받기로 같은 표부터 본다). rebase 관례 저장소면 squash로 병합할지 같은 질문에서 정한다. **묶음마다 이 확인 한 번으로** 아래 4.2를 PR마다 진행한다.
 
@@ -243,12 +246,12 @@ force push·base 직접 커밋·병합은 하지 않는다. pipeline이 중단�
 시작 전과 PR마다 `git status --porcelain`이 비어 있는지 확인한다. 비어 있지 않으면 **병합 단계 전체를 멈추고**(다음 PR로 가지 않는다) 남은 변경 목록을 보고한다. 지우거나 stash하지 않는다.
 
 1. **worktree 정리** — 그 PR 브랜치가 일꾼의 worktree에 체크아웃돼 있으면 3단계의 "남은 worktree 정리"와 같이 한다(dirty면 그 PR을 멈춘다).
-2. **브랜치로 전환** — `git fetch origin`, `git switch <branch>`(로컬에 없으면 `git switch -c <branch> --track origin/<branch>`), `git pull --ff-only`.
+2. **브랜치로 전환** — `git fetch origin`, `git switch <branch>`(로컬에 없으면 `git switch -c <branch> --track origin/<branch>`), `git pull --ff-only`. 그 뒤 `git rev-parse HEAD`가 4.1 표의 head SHA와 **같아야** 한다. 다르면(확인 뒤 새 커밋이 push됨) 병합하지 않고 그 PR을 멈춘다 — 새 커밋은 리뷰도 확인도 거치지 않았다.
 3. **base 따라잡기** — `pre=$(git rev-parse HEAD)`를 출력해 두고 `git merge --no-edit origin/<base>`. 이미 최신이면 4·5를 건너뛴다. **충돌하면** `git merge --abort` 후 그 PR을 멈춘다.
 4. **게이트** — 게이트를 다시 돌린다. 실패하면 `git rev-parse origin/<branch>`가 `<pre>`와 같은지(아직 push하지 않았는지) 확인하고 `git reset --hard <pre>`로 로컬 병합 커밋을 되돌린 뒤 그 PR을 멈춘다.
 5. **push** — `git push origin <branch>` (fast-forward. force push 금지).
 6. **Ready·CI** — `/workflow:pipeline <N> --from=13 --stop-at=13 --unattended --branch=<branch> --base=<base> [--gate="<게이트>"]`(0단계 3에서 사용자에게 받은 게이트가 있을 때). 13단계 절차(Ready 전환, CI 대기, PR이 늘린 경고 확인)를 그대로 쓴다. pipeline이 중단하면 그 PR을 멈춘다.
-7. **병합** — `gh pr view <P> --json headRefOid`가 13단계에서 성공한 CI 실행의 `headSha`와 같은지 확인한다(다르면 6을 다시 한다). `gh pr merge <P> -R <owner>/<repo> --merge|--squash|--rebase --match-head-commit <그 SHA>` (방식은 저장소 관례, 4.1에서 squash로 정했으면 squash). 4.1의 확인이 병합 동의다. 규약의 병합 정책이 PR마다 확인을 요구하면 그 정책을 따라 여기서 묻는다.
+7. **병합** — 기준 SHA를 정한다: 13단계가 CI를 기다렸으면 성공한 CI 실행의 `headSha`, docs-only라 CI 실행 0건을 확인하고 넘어갔으면 그때 확인한 PR head. `gh pr view <P> --json headRefOid`가 기준 SHA와 같고, 그 SHA가 4.1의 head SHA이거나 그 위에 3의 base 병합 커밋 하나만 더한 것이어야 한다(다르면 그 PR을 멈춘다). `gh pr merge <P> -R <owner>/<repo> --merge|--squash|--rebase --match-head-commit <그 SHA>` (방식은 저장소 관례, 4.1에서 squash로 정했으면 squash). 4.1의 확인이 병합 동의다. 규약의 병합 정책이 PR마다 확인을 요구하면 그 정책을 따라 여기서 묻는다.
 8. **정리** — `git switch <base> && git pull --ff-only`. `gh pr view <P> --json state`가 `MERGED`인지 확인한 뒤 원격 브랜치 삭제와 `git branch -D <branch>`(squash·rebase 병합은 `-d`가 거부한다). "진행 중" 라벨 제거. 이슈는 닫지 않는다 — 닫힘은 PR 본문(`Closes`)과 GitHub가 정한다(기본 브랜치가 아니면 열린 채 남고, 완료 판정은 PR 병합으로 한다).
 
 **"그 PR을 멈춘다"**: `git switch <base>`로 돌아가고(워킹트리가 clean해야 한다 — 아니면 위의 병합 단계 전체 멈춤), PR 코멘트와 이슈의 **중단 표시**로 사유를 남긴 뒤 다음 PR로 간다. 멈춘 PR에 막힌 이슈는 보류가 된다.
