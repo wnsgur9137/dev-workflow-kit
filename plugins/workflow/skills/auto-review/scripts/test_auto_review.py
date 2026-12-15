@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""auto_review.py 동작 테스트. gh·claude는 가짜로 바꿔 네트워크·Claude 사용 없이 돈다.
+
+실행: python3 -m unittest discover -s plugins/workflow/skills/auto-review/scripts -v
+"""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import os
+import plistlib
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import auto_review as ar  # noqa: E402
+
+REPO = "octo/app"
+T0 = dt.datetime(2026, 12, 15, 0, 0, 0, tzinfo=dt.timezone.utc)
+
+
+class Clock:
+    def __init__(self, t: dt.datetime):
+        self.t = t
+
+    def __call__(self) -> dt.datetime:
+        return self.t
+
+    def advance(self, minutes: int) -> None:
+        self.t += dt.timedelta(minutes=minutes)
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.prs: list[dict] = []
+        self.comments: list[dict] = []
+        self.reactions_by: dict[int, list[dict]] = {}
+        self.added: list[tuple[int, str]] = []
+        self.deleted: list[tuple[int, int]] = []
+        self.replies: list[tuple[int, str]] = []
+        self.next_reaction = 1000
+
+    def me(self):
+        return "me"
+
+    def open_prs(self, repo):
+        return list(self.prs)
+
+    def comments_since(self, repo, since):
+        return [c for c in self.comments if c["updated_at"] >= since]
+
+    def reactions(self, repo, cid):
+        return self.reactions_by.get(cid, [])
+
+    def add_reaction(self, repo, cid, content):
+        self.next_reaction += 1
+        self.added.append((cid, content))
+        self.reactions_by.setdefault(cid, []).append({"content": content, "user": {"login": "me"}})
+        return self.next_reaction
+
+    def delete_reaction(self, repo, cid, rid):
+        self.deleted.append((cid, rid))
+
+    def reply(self, repo, number, body):
+        self.replies.append((number, body))
+
+
+def pr(n=1, head="h1", draft=False, created=T0 + dt.timedelta(minutes=1), bot=False):
+    return {"number": n, "url": f"https://github.com/{REPO}/pull/{n}", "isDraft": draft,
+            "headRefOid": head, "createdAt": ar.iso(created),
+            "author": {"login": "alice", "is_bot": bot}}
+
+
+_cid = [100]
+
+
+def comment(n=1, body="/auto-review", login="alice", assoc="COLLABORATOR", at=None, edited=False,
+            utype="User"):
+    _cid[0] += 1
+    at = at or T0 + dt.timedelta(minutes=2)
+    return {"id": _cid[0], "html_url": f"https://github.com/{REPO}/pull/{n}#issuecomment-{_cid[0]}",
+            "issue_url": f"https://api.github.com/repos/{REPO}/issues/{n}", "body": body,
+            "created_at": ar.iso(at),
+            "updated_at": ar.iso(at + dt.timedelta(minutes=1) if edited else at),
+            "author_association": assoc, "user": {"login": login, "type": utype}}
+
+
+POSTED = json.dumps({"type": "result", "is_error": False,
+                     "result": "...\n무인 실행: 게시함(COMMENT, 코멘트 2)"})
+STOPPED = json.dumps({"type": "result", "is_error": False,
+                      "result": "무인 실행: 중단(Step 10.3: head가 바뀜)"})
+
+
+class Harness:
+    def __init__(self, tmp: Path, cfg_over: dict | None = None, outputs=None):
+        self.cfg = ar.merge(ar.DEFAULT_CONFIG, cfg_over or {})
+        self.cfg["repos"] = [REPO]
+        self.state: dict = {}
+        self.gh = FakeGitHub()
+        self.clock = Clock(T0)
+        self.calls: list[list[str]] = []
+        self.outputs = list(outputs or [])
+        self.logs: list[str] = []
+        self.tmp = tmp
+
+    def claude(self, cmd, cwd, timeout):
+        self.calls.append(cmd)
+        return 0, (self.outputs.pop(0) if self.outputs else POSTED)
+
+    def run(self, dry_run=False):
+        app = ar.AutoReview(self.cfg, self.state, self.gh, self.logs.append, dry_run=dry_run,
+                            claude_runner=self.claude, clock=self.clock, home_dir=self.tmp)
+        app.run()
+        return app
+
+    def prompt(self, i=-1):
+        return self.calls[i][2]
+
+
+class BaseCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def harness(self, **kw):
+        h = Harness(self.tmp, **kw)
+        h.run()  # 첫 조회: 저장소 기준 시각만 남김
+        return h
+
+
+class InitialReviewTest(BaseCase):
+    def test_first_run_only_records_baseline(self):
+        h = Harness(self.tmp)
+        h.gh.prs = [pr(created=T0 - dt.timedelta(days=1))]
+        h.run()
+        self.assertEqual(h.calls, [])
+        self.assertEqual(h.state["repos"][REPO]["added_at"], ar.iso(T0))
+
+    def test_new_ready_pr_reviewed_once_after_settle(self):
+        h = self.harness()
+        h.gh.prs = [pr()]
+        h.clock.advance(1)
+        h.run()
+        self.assertEqual(h.calls, [], "push가 멈춘 지 settle_min이 지나기 전에는 리뷰하지 않음")
+        h.clock.advance(5)
+        h.run()
+        self.assertEqual(len(h.calls), 1)
+        self.assertIn(f"/workflow:pr-review https://github.com/{REPO}/pull/1 --unattended", h.prompt())
+        self.assertIn("--no-codex", h.prompt())
+        self.assertNotIn("--full", h.prompt())
+        cmd = h.calls[0]
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertTrue(h.state["repos"][REPO]["prs"]["1"]["reviewed"])
+        h.gh.prs = [pr(head="h2")]  # 새 커밋이 와도 다시 리뷰하지 않음
+        h.clock.advance(30)
+        h.run()
+        self.assertEqual(len(h.calls), 1)
+
+    def test_skips_draft_old_and_bot_prs(self):
+        h = self.harness()
+        h.gh.prs = [pr(1, draft=True), pr(2, created=T0 - dt.timedelta(hours=1)), pr(3, bot=True)]
+        h.run()
+        h.clock.advance(10)
+        h.run()
+        self.assertEqual(h.calls, [])
+
+    def test_draft_to_ready_reviewed(self):
+        h = self.harness()
+        h.gh.prs = [pr(draft=True)]
+        h.clock.advance(10)
+        h.run()
+        self.assertEqual(h.calls, [])
+        h.gh.prs = [pr(draft=False)]
+        h.clock.advance(5)
+        h.run()
+        self.assertEqual(len(h.calls), 1)
+
+    def test_gives_up_after_max_attempts(self):
+        h = self.harness(outputs=[STOPPED] * 5)
+        h.gh.prs = [pr()]
+        h.run()  # 처음 봄
+        h.clock.advance(10)
+        for _ in range(4):
+            h.run()
+        self.assertEqual(len(h.calls), 3)
+        self.assertTrue(h.state["repos"][REPO]["prs"]["1"]["gave_up"])
+
+    def test_daily_limit_defers_initial(self):
+        h = self.harness(cfg_over={"limits": {"daily_reviews": 1}})
+        h.gh.prs = [pr(1), pr(2)]
+        h.run()  # 처음 봄
+        h.clock.advance(10)
+        h.run()
+        self.assertEqual(len(h.calls), 1)
+        self.assertFalse(h.state["repos"][REPO]["prs"].get("2", {}).get("reviewed", False))
+
+    def test_since_sets_baseline_for_new_repo(self):
+        h = Harness(self.tmp)
+        h.gh.prs = [pr(created=T0 - dt.timedelta(hours=2))]
+        app = ar.AutoReview(h.cfg, h.state, h.gh, h.logs.append, dry_run=True, claude_runner=h.claude,
+                            clock=h.clock, home_dir=self.tmp, since=ar.iso(T0 - dt.timedelta(hours=3)))
+        app.run()
+        self.assertEqual(h.state["repos"][REPO]["added_at"], ar.iso(T0 - dt.timedelta(hours=3)))
+
+    def test_dry_run_calls_nothing(self):
+        h = self.harness()
+        h.gh.prs = [pr()]
+        h.run()
+        h.clock.advance(10)
+        h.run(dry_run=True)
+        self.assertEqual(h.calls, [])
+
+
+class CommentTriggerTest(BaseCase):
+    def setUp(self):
+        super().setUp()
+        # 첫 리뷰는 꺼서 코멘트 요청만 본다
+        self.h = self.harness(cfg_over={"initial_review": {"enabled": False}})
+        self.h.gh.prs = [pr()]
+
+    def test_authorized_comment_runs_review_and_marks_rocket(self):
+        c = comment()
+        self.h.gh.comments = [c]
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertEqual(self.h.gh.added, [(c["id"], "eyes"), (c["id"], "rocket")])
+        self.assertEqual(len(self.h.gh.deleted), 1)
+        self.assertEqual(self.h.gh.replies, [])
+        self.h.run()  # 같은 코멘트를 다시 처리하지 않음
+        self.assertEqual(len(self.h.calls), 1)
+
+    def test_full_and_options_passed(self):
+        self.h.gh.comments = [comment(body="/auto-review full --focus=security --no-suggest\n설명")]
+        self.h.run()
+        p = self.h.prompt()
+        self.assertIn("--unattended --full", p)
+        self.assertIn("--focus=security", p)
+        self.assertIn("--no-suggest", p)
+        self.assertNotIn(" full", p.replace("--full", ""))
+
+    def test_ignored_comments(self):
+        self.h.gh.comments = [
+            comment(login="stranger", assoc="CONTRIBUTOR"),
+            comment(assoc="NONE", login="x"),
+            comment(edited=True),
+            comment(utype="Bot", login="ci[bot]"),
+            comment(body="리뷰 부탁해요 /auto-review"),
+            comment(body=f"/auto-review\n{ar.MARKER}"),
+            comment(body="/auto-reviewx"),
+        ]
+        self.h.run()
+        self.assertEqual(self.h.calls, [])
+        self.assertEqual(self.h.gh.added, [])
+        self.assertEqual(self.h.gh.replies, [])
+
+    def test_me_and_allowed_users_authorized(self):
+        self.h.cfg["comment_trigger"]["allow_association"] = []
+        self.h.cfg["comment_trigger"]["allowed_users"] = ["bob"]
+        self.h.gh.prs = [pr(1), pr(2)]
+        self.h.gh.comments = [comment(1, login="me", assoc="NONE"), comment(2, login="bob", assoc="NONE"),
+                              comment(2, login="carol", assoc="OWNER")]
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 2)
+
+    def test_invalid_option_rejected_with_reply(self):
+        c = comment(body="/auto-review --approve")
+        self.h.gh.comments = [c]
+        self.h.run()
+        self.assertEqual(self.h.calls, [])
+        self.assertEqual(self.h.gh.added, [(c["id"], "confused")])
+        self.assertIn("--approve", self.h.gh.replies[0][1])
+        self.assertTrue(self.h.gh.replies[0][1].startswith(ar.MARKER))
+
+    def test_closed_pr_rejected(self):
+        self.h.gh.comments = [comment(n=9)]
+        self.h.run()
+        self.assertEqual(self.h.calls, [])
+        self.assertIn("닫혔거나", self.h.gh.replies[0][1])
+
+    def test_no_new_commits_then_full_allowed(self):
+        self.h.gh.comments = [comment()]
+        self.h.run()
+        self.h.clock.advance(30)
+        self.h.gh.comments.append(comment(at=self.h.clock.t))
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertIn("새 커밋이 없습니다", self.h.gh.replies[-1][1])
+        self.h.gh.comments.append(comment(body="/auto-review full", at=self.h.clock.t))
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 2)
+
+    def test_cooldown(self):
+        self.h.gh.comments = [comment()]
+        self.h.run()
+        self.h.gh.prs = [pr(head="h2")]
+        self.h.clock.advance(3)
+        self.h.gh.comments.append(comment(at=self.h.clock.t))
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertIn("10분에 한 번", self.h.gh.replies[-1][1])
+
+    def test_daily_limit_rejects_comment(self):
+        self.h.cfg["limits"]["daily_reviews"] = 0
+        self.h.gh.comments = [comment()]
+        self.h.run()
+        self.assertEqual(self.h.calls, [])
+        self.assertIn("한도", self.h.gh.replies[-1][1])
+
+    def test_duplicate_requests_coalesced(self):
+        c1, c2 = comment(), comment()
+        self.h.gh.comments = [c1, c2]
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertIn((c1["id"], "rocket"), self.h.gh.added)
+        self.assertIn((c2["id"], "rocket"), self.h.gh.added)
+
+    def test_already_reacted_skipped(self):
+        c = comment()
+        self.h.gh.reactions_by[c["id"]] = [{"content": "rocket", "user": {"login": "me"}}]
+        self.h.gh.comments = [c]
+        self.h.run()
+        self.assertEqual(self.h.calls, [])
+
+    def test_failure_reports_reason(self):
+        self.h.outputs = [STOPPED]
+        c = comment()
+        self.h.gh.comments = [c]
+        self.h.run()
+        self.assertIn((c["id"], "confused"), self.h.gh.added)
+        self.assertIn("head가 바뀜", self.h.gh.replies[-1][1])
+
+    def test_comment_beats_initial_in_same_tick(self):
+        self.h.cfg["initial_review"]["enabled"] = True
+        self.h.clock.advance(10)
+        self.h.gh.comments = [comment(at=self.h.clock.t, body="/auto-review --mode=strict")]
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertIn("--mode=strict", self.h.prompt())
+
+
+class HelperTest(unittest.TestCase):
+    def test_judge(self):
+        self.assertEqual(ar.AutoReview.judge(0, POSTED)[0], True)
+        self.assertEqual(ar.AutoReview.judge(0, STOPPED)[0], False)
+        self.assertFalse(ar.AutoReview.judge(1, json.dumps({"is_error": True, "result": "x"}))[0])
+        self.assertFalse(ar.AutoReview.judge(0, "아무 출력")[0])
+        self.assertTrue(ar.AutoReview.judge(0, "무인 실행: 게시함(COMMENT, 코멘트 0)")[0])
+
+    def test_parse_and_validate(self):
+        self.assertEqual(ar.parse_command("/auto-review full\nx", "/auto-review"), ["full"])
+        self.assertIsNone(ar.parse_command("", "/auto-review"))
+        self.assertEqual(ar.invalid_options(["--focus=a,b", "--mode=lax", "--skip=nitpick;rm"]),
+                         ["--mode=lax", "--skip=nitpick;rm"])
+
+    def test_neutralize(self):
+        self.assertNotIn("@alice", ar.neutralize("ping @alice"))
+
+    def test_plist_is_valid(self):
+        text = ar.plist_text("/usr/bin/python3", Path("/x/a&b.py"), Path("/h"), 300, "/usr/bin")
+        data = plistlib.loads(text.encode())
+        self.assertEqual(data["Label"], ar.LABEL)
+        self.assertEqual(data["ProgramArguments"][1], "/x/a&b.py")
+        self.assertEqual(data["StartInterval"], 300)
+
+
+class CliTest(BaseCase):
+    def setUp(self):
+        super().setUp()
+        os.environ["AUTO_REVIEW_HOME"] = str(self.tmp)
+
+    def tearDown(self):
+        os.environ.pop("AUTO_REVIEW_HOME", None)
+        super().tearDown()
+
+    def test_init_and_reset(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(ar.main(["init", "octo/app", "octo/web"]), 0)
+            self.assertEqual(ar.main(["init", "octo/app"]), 0)  # 다시 해도 중복 추가 안 함
+        cfg = json.loads((self.tmp / "config.json").read_text())
+        self.assertEqual(cfg["repos"], ["octo/app", "octo/web"])
+        self.assertTrue((self.tmp / "bin" / "auto_review.py").exists())
+        plistlib.loads((self.tmp / f"{ar.LABEL}.plist").read_bytes())
+        ar.write_json_atomic(self.tmp / "state.json", {"repos": {"octo/app": {"prs": {
+            "3": {"reviewed": True, "gave_up": True, "seen_head": "x"}}}}})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(ar.main(["reset", "https://github.com/octo/app/pull/3"]), 0)
+        ps = json.loads((self.tmp / "state.json").read_text())["repos"]["octo/app"]["prs"]["3"]
+        self.assertEqual(ps, {"seen_head": "x"})
+
+    def test_init_rejects_bad_repo(self):
+        with redirect_stdout(io.StringIO()), redirect_stdout(io.StringIO()):
+            self.assertEqual(ar.main(["init", "not a repo"]), 2)
+
+    def test_run_without_config(self):
+        self.assertEqual(ar.main(["run"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
