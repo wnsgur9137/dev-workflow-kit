@@ -20,7 +20,7 @@ tags: [workflow, command]
 ## 사용법
 
 ```
-/pipeline [이슈번호] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [-h|--help]
+/pipeline [이슈번호] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [--unattended] [-h|--help]
 /pipeline --no-issue "작업 설명" [options]
 ```
 
@@ -33,6 +33,7 @@ tags: [workflow, command]
 /pipeline 12                                # 이슈 #12로 바로 진행
 /pipeline --from=11 --merge=confirm         # 리뷰부터 재개, 병합 직전 항상 확인
 /pipeline --no-issue "README 오타 수정" --stop-at=13   # 이슈 없이, 병합은 하지 않음
+/pipeline 12 --stop-at=12 --unattended --type=Feature --area=App --branch=feat/12-login   # 묻지 않고 리뷰 반영까지 (서브에이전트용)
 ```
 
 ## 옵션
@@ -49,6 +50,7 @@ tags: [workflow, command]
 | `--no-cleanup` | 병합 후 브랜치 삭제 생략 |
 | `--post` | 병합 후 진행 문서 갱신·실기기 체크리스트 출력 |
 | `--no-codex` | 11단계 `/pr-review`의 [Codex 교차 리뷰](pr-review.md#codex-교차-리뷰)를 끔 |
+| `--unattended` | [무인 실행](#무인-실행): 묻지 않고 정해진 결정으로 진행하고, 사람이 정할 일이 나오면 중단. `/commit`·`/create-pr`·`/pr-review`·`/apply-review`에도 넘김 |
 | `-h`, `--help` | 도움말을 출력하고 종료 |
 
 ## 이슈 모드와 규약 문서
@@ -80,6 +82,29 @@ tags: [workflow, command]
 | `critical` (기본) | CRITICAL 0건(또는 모두 반영)·미반영 WARNING 없음·CI 통과면 확인 없이 병합, 하나라도 걸리면 확인 |
 | `confirm` | 항상 병합 직전에 확인 |
 | `auto` | 정지 조건에 걸리지 않으면 확인 없이 병합 |
+
+## 무인 실행
+
+`--unattended`는 서브에이전트(사용자에게 물을 수 없음)나 `codex exec`처럼 **사람이 답할 수 없는 곳에서** 파이프라인을 돌리기 위한 옵션입니다. 이 옵션이 없으면 모든 확인 지점에서 지금처럼 묻습니다. `/commit`·`/create-pr`·`/pr-review`·`/apply-review`도 단독으로 부르면 항상 확인하고, `--unattended`를 받을 때만 확인 없이 진행합니다.
+
+사람이 정할 것(이슈·라벨·기획서·디자인)은 **실행 전에** 정해 인자로 넘기거나 끝내 둡니다. 브랜치 이름은 `--branch`가 없으면 규칙대로 정해 씁니다. 무인 실행은 그 결정을 대신 내리지 않고, 필요해지면 그 단계에서 멈춰 무엇을 정해야 하는지와 재개 명령을 보고합니다.
+
+| 지점 | 무인 실행의 결정 |
+|------|------------------|
+| 이슈 선택(1~3) | 이슈 번호 인자(또는 `--no-issue`) 필수, 없으면 중단 |
+| 라벨(3) | `--type`·`--area` 또는 이슈에 이미 있는 라벨. 없으면 중단 |
+| 이어받기(1) | 이슈 번호 인자가 있으면 묻지 않음 |
+| 브랜치 이름(3) | `--branch`가 없으면 확인 없이 정한 이름을 쓰고 보고 |
+| 시작(0) | 커밋 안 한 변경이 있으면 시작 단계와 관계없이 중단 |
+| 기획서(6)·디자인(7) | 실행 대상인데 준비돼 있지 않으면 중단 (이미 병합된 기획서, 규약 위치에 기록된 디자인은 통과) |
+| 커밋(9) | `/commit --unattended`: 분리는 제안대로, 보호 브랜치·민감 파일은 중단 |
+| Draft PR(10) | `/create-pr --unattended`: 확인 없이 push하고 Draft PR 생성 |
+| 리뷰(11) | `/pr-review --unattended`: 게시 후보를 확인 없이 게시, 승인하지 않음 |
+| 반영(12) | `/apply-review` 무인 결정으로 반영 → **게이트 통과** → 커밋·push → 답글 (게이트가 끝내 실패하면 커밋·답글 없이 중단, 반영할 변경이 없으면 커밋 없이 답글·기록만) |
+| PR이 늘린 경고(13) | 고치고, 못 고치면 중단 |
+| 병합(14) | `--merge=auto`만 병합. `critical`에서 확인이 필요한 조건, `confirm`, 규약의 병합 정책이 확인을 요구할 때, 게이트가 없었을 때는 중단 |
+
+게이트·검증 기준과 정지 조건은 그대로입니다. 여러 이슈를 병렬로 돌릴 때는 **이슈마다 별도 git worktree**에서 실행하고(같은 체크아웃이면 브랜치·스테이징·커밋이 섞입니다), 병합 순서를 한 곳에서 정해야 하므로 `--stop-at=12`로 리뷰 반영까지만 맡깁니다. `--from=8`은 3단계(진행 중 라벨·작업 브랜치)까지 끝난 이슈를 이어 갈 때만 씁니다. 처음 시작하는 이슈는 `--from` 없이 이슈 번호와 `--type`·`--area`·`--branch`로 부릅니다.
 
 ## Draft 유지 순서
 
