@@ -4,7 +4,7 @@
 
 ## 1. 옵션 묻기
 
-**반드시 `AskUserQuestion`으로 묻습니다. 생략하거나 임의로 고르지 않습니다.** 먼저 `~/.claude/repo-cache/{owner}/{repo}/meta.json`이 있는지 확인합니다.
+**반드시 `AskUserQuestion`으로 묻습니다. 생략하거나 임의로 고르지 않습니다.** 예외는 `--unattended`(무인 실행)뿐입니다 — 그때는 묻지 않고, 캐시가 있으면 **저장된 분석 문서를 참조**(3절), 없으면 **분석 없이 PR diff만으로 리뷰**합니다. 무인 실행은 새로 분석하거나 캐시를 지우지 않습니다. 먼저 `~/.claude/repo-cache/{owner}/{repo}/meta.json`이 있는지 확인합니다.
 
 | 캐시 | 옵션 |
 |---|---|

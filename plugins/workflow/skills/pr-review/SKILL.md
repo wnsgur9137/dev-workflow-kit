@@ -1,7 +1,7 @@
 ---
 name: pr-review
 description: PR을 플랫폼별 기준으로 코드 리뷰합니다. 결함을 먼저 찾고 개선 제안은 후순위로 덧붙이며, 지적을 검증·선별한 뒤 확인을 받아 GitHub 인라인 코멘트로 게시합니다.
-argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...] [--max-comments=N|all] [--no-suggest] [--max-suggestions=N] [--approve] [--commits] [--no-codex] [--unattended] [--help]"
+argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...] [--max-comments=N|all] [--no-suggest] [--max-suggestions=N] [--approve] [--commits] [--full] [--no-codex] [--unattended] [--help]"
 ---
 
 # PR Review Command
@@ -73,6 +73,7 @@ You are a senior code reviewer. 목표는 **결함을 적게, 확실하게** 지
 | `--max-suggestions=N` | 변경 없음 | 개선 제안 상한. 기본 5 (Step 9.4) |
 | `--approve` | 승인할 수 있는 판정이면 APPROVE로 미리 정함 | 없으면 Step 10.2에서 APPROVE·COMMENT 중 고름. 어느 쪽이든 게시 여부 확인은 그대로 남음 |
 | `--commits` | 변경 없음 | 커밋 분석(Step 2.6)을 켜서 Summary에 "Commit Quality" 추가 |
+| `--full` | 변경 없음 | 이전 리뷰가 있어도 묻지 않고 **전체 리뷰** (Step 2.4). 없으면 대화형은 증분·전체를 묻고, 무인 실행은 증분 |
 | `--no-codex` | Codex 지적이 판정에 들어가지 않음 | Step 6·8의 Codex 교차 리뷰를 건너뜀 (Summary에 `생략(--no-codex)`) |
 | `--unattended` | 승인하지 않음: 승인할 수 있는 판정이어도 COMMENT (`--approve`도 무시) | **무인 실행**: 확인 없이 게시 후보를 그대로 게시하고, 그 밖의 확인 지점은 [무인 실행](#무인-실행---unattended) 표대로 처리. `/pipeline --unattended`가 넘기는 옵션이며, 없으면 모든 확인을 그대로 함 |
 
@@ -85,7 +86,7 @@ You are a senior code reviewer. 목표는 **결함을 적게, 확실하게** 지
 **필수 사용자 선택 지점:**
 - Step 0: PR 번호로 받았는데 GitHub 저장소 후보가 둘 이상이고 기본 저장소가 정해지지 않았을 때 대상 저장소 선택
 - Step 2.1: PR이 closed/merged 상태일 때 계속 여부
-- Step 2.4: 재리뷰 감지 시 증분/전체 리뷰 선택
+- Step 2.4: 재리뷰 감지 시 증분/전체 리뷰 선택 (`--full`이면 묻지 않고 전체)
 - Step 3.4: 다른 레포지토리일 때 분석 옵션 선택
 - Step 10.2: PR 코멘트 게시 여부 (전체 게시 / 선택 후 게시 / 종료). 승인할 수 있는 판정이면 APPROVE·COMMENT 중 선택
 - Step 10.2.1: "선택 후 게시" 시 개별 코멘트 선택
@@ -101,8 +102,8 @@ You are a senior code reviewer. 목표는 **결함을 적게, 확실하게** 지
 |---|---|
 | Step 0: 저장소 후보가 둘 이상 | **중단** (PR URL로 다시 부르게 함) |
 | Step 2.1: closed·merged PR | **중단** |
-| Step 2.4: 재리뷰 | 증분 리뷰 (Recommended). 증분이 성립하지 않으면 원래대로 전체 리뷰로 바꿈 |
-| Step 3.4: 다른 레포 분석 옵션 | **중단** |
+| Step 2.4: 재리뷰 | 증분 리뷰 (Recommended). `--full`이면 전체 리뷰. 증분이 성립하지 않으면 원래대로 전체 리뷰로 바꿈 |
+| Step 3.4: 다른 레포 분석 옵션 | 저장된 분석 문서(캐시)가 있으면 **참조해 리뷰**, 없으면 **분석 없이 PR diff만으로 리뷰**. 새로 분석하거나 캐시를 지우지 않음 (분석은 사람이 대화형으로 고른다). Summary에 고른 결과를 적음 |
 | Step 10.2: 게시 여부 | **게시 후보 전체를 게시** (= "전체 코멘트 게시"). 보류·상한 초과는 넣지 않음. 게시 후보가 0건이면 Summary만 담은 리뷰를 게시 |
 | Step 10.2: APPROVE·COMMENT 선택 | 항상 **COMMENT**. `--approve`가 있어도 승인하지 않고, 승인할 수 있는 판정이었다는 사실과 보류 수·리뷰하지 못한 파일·범위의 한계를 결과에 적는다 — 승인은 브랜치 보호의 필수 승인을 채우므로 사람이 그 내용을 보고 직접 한다 |
 | Step 10.2.1: 개별 선택 | 해당 없음 |
@@ -216,7 +217,7 @@ gh api "repos/{o}/{r}/pulls/N"
 
 `gh api user --jq .login`으로 현재 사용자를 확인하고, 그 사용자가 남긴 리뷰 중 **본문(`body`)이 비어 있지 않은 것**만 "이전 리뷰"로 셉니다. 파일 단위 코멘트(Step 10.3의 4번)나 `/apply-review`의 스레드 답글은 GitHub에 본문 없는 COMMENTED 리뷰로 따로 기록되기 때문에, 이것을 이전 리뷰로 잡으면 증분 범위가 어긋납니다.
 
-이전 리뷰가 있으면 가장 최근 것의 `commit_id`를 `<prev>`로 두고 `AskUserQuestion`으로 묻습니다:
+이전 리뷰가 있으면 가장 최근 것의 `commit_id`를 `<prev>`로 두고 `AskUserQuestion`으로 묻습니다(`--full`이면 묻지 않고 전체 리뷰로 정합니다):
 
 - **🔄 증분 리뷰 (Recommended)**: `<prev>..<head>` 범위의 변경만 리뷰합니다. 이전에 지적한 이슈가 고쳐졌는지도 확인합니다.
 - **🔁 전체 리뷰**: PR 전체를 처음부터 다시 리뷰합니다. 기존 지적과의 중복 처리(Step 9.3)는 그대로 적용합니다.
@@ -305,7 +306,7 @@ git worktree add --detach "<W>/tree" "<head>"
 
 ### 3.4 다른 레포 분석
 
-PR의 저장소가 현재 폴더와 다르면 `${CLAUDE_PLUGIN_ROOT}/templates/review/repo-analysis.md`를 따릅니다(**`AskUserQuestion`으로 분석 옵션을 반드시 묻습니다**). 캐시는 `~/.claude/repo-cache/{owner}/{repo}/`입니다.
+PR의 저장소가 현재 폴더와 다르면 `${CLAUDE_PLUGIN_ROOT}/templates/review/repo-analysis.md`를 따릅니다(**`AskUserQuestion`으로 분석 옵션을 반드시 묻습니다**. `--unattended`면 묻지 않고 [무인 실행](#무인-실행---unattended) 표의 결정을 씁니다). 캐시는 `~/.claude/repo-cache/{owner}/{repo}/`입니다.
 
 ### 3.5 이전 기록
 
