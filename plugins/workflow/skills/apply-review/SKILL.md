@@ -65,6 +65,7 @@ Before starting, ALWAYS display the usage guide from `${CLAUDE_PLUGIN_ROOT}/temp
 | Step 1.3: 브랜치 불일치 | **중단** (임의로 체크아웃하지 않음) |
 | Step 1.3: 체크아웃 전 커밋 안 한 변경 | **중단** (stash하지 않음) |
 | Step 1.4: 로컬이 원격보다 뒤처짐 | `git pull --ff-only`. 실패하면(갈라짐) **중단** |
+| Step 1.4: 로컬 HEAD 확인 | 위 처리 뒤 로컬 `HEAD`가 PR의 `head.sha`와 **정확히 같을 때만** 진행. push 안 한 로컬 커밋이 있으면 **중단** (Step 9.2 push가 검사하지 않은 기존 커밋까지 올리지 않게) |
 | Step 2.1: 이전 반영 기록 있음 | 증분 반영 (Recommended) |
 | Step 5: 반영할 코멘트 | **전체 진행**: AGREE·PARTIAL 반영, DISAGREE·SKIP 제외 (DISAGREE를 강제로 넣지 않음) |
 | Step 6: 브랜치 분리 | 현재 브랜치에서 계속 |
