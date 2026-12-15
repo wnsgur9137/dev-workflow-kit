@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-15
+
+### 변경
+- `pipeline` 8단계: 이슈 하나 안에서도 **독립 하위 작업을 병렬로 구현**합니다. 구현 전에 범위를 하위 작업(쓸 파일·읽을 파일·선행)으로 나누고, 선행이 없고 쓸 파일이 겹치지 않으며 따로 맡길 만큼 큰 하위 작업이 둘 이상이면 같은 작업 폴더에서 일꾼을 동시에 돌립니다(Claude Code는 `Agent` 도구, Codex는 `codex exec` 백그라운드). 함께 쓰는 타입·인터페이스는 맡기기 전에 직접 만들고, 라우팅·DI 등록·`package.json`·lockfile 같은 공용 파일은 맡기지 않고 합칠 때 직접 고칩니다. 끝나면 산출물을 직접 읽고, 맡긴 파일 밖의 변경은 맡기기 직전 스냅숏으로 되돌리거나 받아들인 뒤, 합친 결과로 게이트 전체를 돌립니다. 병렬 여부는 묻지 않고 기준대로 정하며 PR 본문에 분해 표를 적습니다. 조건에 맞지 않거나 수단이 없으면 이전처럼 직접 차례로 구현합니다.
+
+### 추가
+- `pipeline`: `--dev-parallel=N` — 8단계 병렬 구현 일꾼 수(기본 3, 1~5, `1`이면 끔).
+- `orchestrate`: `--dev-parallel=N` — 일꾼에게 넘기는 병렬 구현 수(기본 2). 한꺼번에 도는 에이전트는 최대 `--parallel` × `--dev-parallel`개입니다.
+
 ## [3.3.0] - 2026-12-15
 
 ### 추가
@@ -124,7 +133,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.3.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.4.0...HEAD
+[3.4.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.4.0
 [3.3.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.3.0
 [3.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.2.0
 [3.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.1.0
