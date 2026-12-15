@@ -7,7 +7,8 @@ reports 자체가 링크면 그 실제 폴더를 정리한다 — 스캔도 그 
 
   python3 -I cleanup_reports.py <reports 폴더> [--days N] [--days-file 경로] [--dry-run]
   보관 기간: --days N > 환경변수 DWK_SECURITY_RETENTION_DAYS > --days-file 의 값 > 30 (1~3650)
-    --days-file: 설정 폴더의 retention-days (common.sh 가 넘김). 첫 줄(빈 줄·# 주석 제외)의 정수. 없으면 건너뜀 —
+    --days-file: 설정 폴더의 retention-days (common.sh 가 넘김). 첫 줄(빈 줄·# 주석 제외)의 정수. 없으면 건너뜀,
+    값이 잘못되면(일반 파일 아님·읽기 실패 포함) 아무것도 지우지 않고 종료코드 1 —
     환경변수는 Claude Code 를 다시 시작해야 전달되지만 파일은 다음 스캔부터 바로 적용된다 (이슈 #39 R2-W1)
   stdout: 첫 줄 "days=<N>", 이어서 지운(--dry-run 이면 지울) run-id 한 줄씩. 경고는 "!warn <내용>", 실패는 "!fail <내용>"
           (run-id 는 '!' 로 시작할 수 없어 섞이지 않는다 — 호출하는 쪽이 남는 임시 파일 없이 한 흐름으로 읽는다, 이슈 #39)
@@ -149,8 +150,9 @@ def main(argv, now=None, environ=None):
                 return 2
         elif a == "--days-file":
             days_file = next(it, "")
-            if not days_file:
-                print("--days-file 에 경로가 없습니다", file=sys.stderr)
+            # 값이 없거나 옵션이면 거부한다 — '--days-file --dry-run' 이 --dry-run 을 경로로 먹으면 실제로 지운다 (PR #65 리뷰)
+            if not days_file or days_file.startswith("-"):
+                print(f"--days-file 에 경로가 없습니다: {days_file!r}", file=sys.stderr)
                 return 2
         elif a.startswith("-"):
             print(f"알 수 없는 인자: {a}", file=sys.stderr)
@@ -171,7 +173,12 @@ def main(argv, now=None, environ=None):
     if days is None and days_file:
         days, w = read_days_file(days_file)
         if w:
-            warns.append(f"{w} — 기본 {DEFAULT_DAYS}일로 정리합니다")
+            # 파일은 보관 기간을 늘리려고 쓰는 것이라, 잘못된 값이면 짧은 기본값으로 지우지 않고 정리를 건너뛴다 (fail-closed, PR #65 리뷰)
+            print("days=?")
+            for x in warns:
+                print("!warn " + x)
+            print(f"!fail {w} — 리포트를 지우지 않았습니다. 1~{MAX_DAYS} 정수 한 줄로 고치세요")
+            return 1
     if days is None:
         days = DEFAULT_DAYS
     print(f"days={days}")
