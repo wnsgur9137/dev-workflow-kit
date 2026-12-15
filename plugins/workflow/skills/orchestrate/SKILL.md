@@ -39,6 +39,7 @@ GitHub 작업은 `gh` CLI로 한다(`gh auth status`로 인증 확인). 의존 �
 - `--issues=N,N,...`: 이미 있는 이슈들로 진행 (이슈 생성 생략, 의존은 이슈의 blocked-by를 읽음)
 - `--parent=N`: 상위 이슈 N의 sub-issue들로 진행. **이어받기**도 이것으로 한다
 - `--parallel=N`: 동시에 돌릴 일꾼 수 (기본 3, 1~5). 범위 밖이면 기본값을 쓰고 경고한다
+- `--dev-parallel=N`: 일꾼마다 pipeline 8단계에서 동시에 돌릴 구현 일꾼 수 (기본 2, 1~5). 일꾼에게 그대로 넘긴다. 한꺼번에 도는 에이전트는 최대 `--parallel` × `--dev-parallel`개이므로(기본 6) 사용량·로컬 빌드 자원에 맞춰 줄인다. `1`이면 이슈 안 병렬 구현을 끈다
 - `--plan-only`: 1단계(이슈·의존·묶음 생성과 확인)까지만 하고 멈춘다
 - `--retry=N,N,...`: "중단(사람 대기)"으로 표시된 이슈 중 사람이 원인을 정리한 것을 다시 맡긴다(아래 "중단 표시")
 - `--base=<branch>`: base 브랜치. 미지정 시 `/pipeline`과 같은 방법으로 추론
@@ -68,6 +69,7 @@ Example: /orchestrate docs/design/v1.0-mvp.md
   --issues=N,...  이미 있는 이슈로 진행        --parent=N     상위 이슈의 sub-issue로 진행·이어받기
   --parallel=N    동시 일꾼 수 (기본 3, 1~5)   --plan-only    계획까지만
   --retry=N,...   중단된 이슈 다시 맡기기      --base=<b>     base 브랜치
+  --dev-parallel=N 일꾼 안의 병렬 구현 수 (기본 2, 1이면 끔)
   --no-codex      일꾼 리뷰의 Codex 교차 리뷰 끄기
   -h, --help      이 도움말
 
@@ -209,7 +211,7 @@ gh issue edit <n> -R <owner>/<repo> --add-blocked-by <m>                        
    실패하면 아무것도 고치지 말고 4로 간다.
 2. [준비 명령: <0단계 4에서 정한 복사·링크·설치 명령>]
 3. /workflow:pipeline skill(Codex는 $workflow:pipeline)을 다음 인자로 실행한다:
-   <N> --stop-at=12 --unattended --type=<type> --area=<area> --branch=<branch> --base=<base> [--gate="<게이트>"] [--no-codex]
+   <N> --stop-at=12 --unattended --type=<type> --area=<area> --branch=<branch> --base=<base> --dev-parallel=<dev-parallel> [--gate="<게이트>"] [--no-codex]
    게이트가 코드가 아닌 환경 문제(파일 없음·포트 사용 중·락·시뮬레이터)로 실패하면 코드를 고치지 말고 중단한다.
 4. 끝나면(완료든 중단이든) pipeline의 최종 보고 전체를 <W>/worker-<N>.md 에 쓰고, 최종 답변에도 그대로 적는다.
 force push·base 직접 커밋·병합은 하지 않는다. pipeline이 중단을 보고하면 그대로 멈춘다.
