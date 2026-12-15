@@ -1,7 +1,7 @@
 ---
 name: pipeline
 description: 작업 파악부터 병합까지 14단계 파이프라인을 수행합니다 (이슈 선택 → 설계 확인 → 기획서·디자인 → 개발 → commit → Draft PR → 리뷰 → 반영 → Ready·CI → 병합). --no-issue로 이슈 없이 구현~병합만 할 수 있습니다.
-argument-hint: "[이슈번호 | --no-issue \"작업 설명\"] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [--gate=\"<명령>\"] [--unattended] [-h|--help]"
+argument-hint: "[이슈번호 | --no-issue \"작업 설명\"] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [--gate=\"<명령>\"] [--dev-parallel=N] [--unattended] [-h|--help]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill, WebFetch
 ---
 
@@ -141,7 +141,7 @@ CI가 Draft를 건너뛰는 설정이면, Ready 전환 후의 모든 push가 CI�
 
 사람이 정해야 할 것(이슈·라벨·기획서·디자인)은 **실행 전에** 정해 인자로 넘기거나 끝내 둔다. 무인 실행은 그 결정을 대신 내리지 않는다. 브랜치 이름은 `--branch`로 넘기고, 없으면 3단계 규칙대로 정해 쓴다.
 
-**여러 이슈를 동시에 돌릴 때는 이슈마다 별도 git worktree에서 실행한다**(예: `git worktree add -b <branch> <경로> origin/<base>` 뒤 그 폴더에서, 또는 서브에이전트의 worktree 격리). 같은 체크아웃에서 동시에 돌리면 브랜치 전환·스테이징·커밋이 서로 섞인다.
+**여러 이슈를 동시에 돌릴 때는 이슈마다 별도 git worktree에서 실행한다**(예: `git worktree add -b <branch> <경로> origin/<base>` 뒤 그 폴더에서, 또는 서브에이전트의 worktree 격리). 같은 체크아웃에서 동시에 돌리면 브랜치 전환·스테이징·커밋이 서로 섞인다. (8.3의 구현 일꾼은 git 상태를 바꾸지 않고 서로 다른 파일만 고치므로 같은 작업 폴더에서 돈다 — 이 규칙의 예외다)
 
 | 지점 | 무인 실행의 결정 |
 |---|---|
@@ -392,14 +392,14 @@ git add <기획서 경로>
 
 ### 8.3 병렬 구현
 
-`<W>`는 이 단계에서 `mktemp -d "${TMPDIR:-/tmp}/dwk-dev.XXXXXX"`로 만든 작업 폴더 밖의 임시 폴더다(스냅숏·일꾼 보고를 둔다. 8.4가 끝나면 지운다).
+`<작업 폴더>`는 `git rev-parse --show-toplevel`의 절대 경로다. `<W>`는 이 단계에서 `mktemp -d "${TMPDIR:-/tmp}/dwk-dev.XXXXXX"`로 만든 작업 폴더 밖의 임시 폴더다(스냅숏·일꾼 보고를 둔다. 8.4가 끝나면 지운다).
 
 **같은 작업 폴더에서** 하위 작업마다 일꾼 하나를 동시에 돌린다. 쓸 파일이 겹치지 않으므로 서로 덮어쓰지 않는다. 일꾼마다 worktree를 따로 두지 않는다 — worktree는 커밋에서 만들어지므로 4~8단계에서 만든 아직 커밋하지 않은 변경(공용 기반 포함)을 보지 못한다.
 
 | 환경 | 방법 |
 |---|---|
-| Claude Code | `Agent`(Task) 도구를 한 메시지에서 하위 작업 수만큼 부른다. `run_in_background: true`, `isolation`은 쓰지 않는다. 끝나면 알림이 온다 |
-| Codex | 하위 작업마다 `codex exec -C <작업 폴더> -s workspace-write --add-dir <W> "<지시>" > <W>/dev-<k>.log 2>&1; echo $? > <W>/dev-<k>.done`을 백그라운드로 실행하고 `.done` 파일을 기다린다 |
+| Claude Code | `Agent`(Task) 도구를 한 메시지에서 하위 작업 수만큼 부른다. `run_in_background: true`, `isolation`은 쓰지 않는다(일꾼이 이 세션과 같은 폴더를 써야 한다). 끝나면 알림이 온다 |
+| Codex | 하위 작업마다 지시를 `<W>/dev-<k>.prompt` 파일에 쓰고(파일 쓰기 도구, 또는 따옴표 친 heredoc `<<'EOF'`), `codex exec -C "<작업 폴더>" -s workspace-write --add-dir "<W>" - < "<W>/dev-<k>.prompt" > "<W>/dev-<k>.log" 2>&1; echo $? > "<W>/dev-<k>.done"`을 백그라운드로 실행하고 `.done` 파일을 2분 간격으로 확인한다. 이 pipeline 자체가 `codex exec` sandbox 안에서 돌고 있으면(`/orchestrate`의 Codex 일꾼 등) `codex exec`를 겹쳐 띄우지 않는다 — sandbox 중첩과 `~/.codex` 쓰기가 막혀 실패한다. 이때는 아래 "둘 다 안 됨"으로 간다. **지시를 셸 인자로 넣지 않는다** — 이슈·기획서에서 옮긴 글의 백틱·`$(...)`가 부모 셸에서 실행된다 |
 | 둘 다 안 됨 | 직접 차례로 구현한다(병렬 아님을 보고) |
 
 - **pipeline이 서브에이전트로 돌 때**(`/orchestrate`의 일꾼 등): Claude Code는 서브에이전트가 자기 서브에이전트를 띄우는 것을 기본으로 허용한다(메인 대화 아래 3단계까지, `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`로 바꿀 수 있음). 지금 실행에서 `Agent` 도구를 쓸 수 없거나 호출이 거부되면 직접 차례로 구현하고 그 사실을 보고한다.
@@ -407,17 +407,21 @@ git add <기획서 경로>
 - 동시에 도는 일꾼은 `--dev-parallel=N`개까지다(기본 3, 1~5. 범위 밖이면 기본값을 쓰고 경고). 하위 작업이 더 많으면 하나가 끝날 때 다음을 넣는다.
 - **맡기기 직전에 스냅숏을 남긴다** — 일꾼이 쓸 파일 밖을 바꿨을 때 이 세션이 앞서 만든 변경(공용 기반 등)까지 지우지 않고 되돌리기 위해서다. 워킹트리·인덱스는 바꾸지 않는다:
   ```bash
-  snap=$(git stash create); echo "${snap:-HEAD}"            # 추적 파일의 현재 내용 (변경이 없으면 HEAD)
-  git status --porcelain --untracked-files=all > <W>/before.txt
+  snap=$(git stash create) || { echo "스냅숏 실패"; exit 1; }   # 추적 파일의 현재 내용
+  snap=${snap:-$(git rev-parse HEAD)}                             # 출력이 비는 것은 성공했고 변경이 없을 때뿐
+  echo "$snap" > "<W>/snap"     # 셸 변수는 Bash 호출 사이에 남지 않는다 — 8.4에서는 $(cat "<W>/snap")으로 쓴다
+  git -c core.quotePath=false ls-files --others --exclude-standard > "<W>/before-untracked.txt"
   ```
-  `before.txt`의 미추적 파일(`??`)은 `<W>/before/` 아래에 같은 경로로 복사해 둔다.
-- 일꾼을 맡긴 동안 이 세션은 **일꾼의 쓸 파일을 건드리지 않는다.** 공용 파일 수정 준비나 다른 하위 작업의 결과 확인은 해도 된다.
+  경로는 `core.quotePath=false`로 받는다 — 기본값이면 한글·공백 경로가 `"\355…"`처럼 인용돼 복사·비교가 맞지 않는다.
+  `before-untracked.txt`의 파일을 `<W>/before/` 아래에 같은 경로로 복사해 둔다. 스냅숏·목록·복사 중 하나라도 실패하면 **병렬로 맡기지 않고** 직접 차례로 구현한다 — 스냅숏 없이 되돌리면 이 세션의 변경이 사라질 수 있다.
+- 일꾼을 맡긴 동안 이 세션은 **작업 폴더의 파일을 고치지 않는다**(`<W>` 안은 괜찮다). 공용 파일도 일꾼이 모두 끝난 뒤 8.4에서 고친다 — 그사이 고치면 8.4가 일꾼의 범위 밖 변경으로 보고 되돌린다. 끝난 일꾼의 결과를 읽는 것은 된다.
 
 **일꾼에게 주는 지시** (그대로 쓰고 `<...>`만 채운다):
 
 ```
 너는 /pipeline 8단계의 구현 일꾼이다. 사용자에게 묻지 말고 아래 하위 작업만 구현한다.
 작업 폴더: <작업 폴더>. 다른 일꾼이 같은 폴더에서 동시에 다른 파일을 고치고 있다.
+파일 경로는 모두 <작업 폴더>로 시작하는 절대 경로로 쓰고, 셸 명령은 매번 `cd <작업 폴더> &&`로 시작한다(셸의 시작 폴더가 다른 체크아웃일 수 있다).
 하위 작업: <설명>
 쓸 파일(이것만 만들거나 고친다): <목록>
 읽을 파일(고치지 않는다): <목록 — 공용 기반 포함>
@@ -426,21 +430,27 @@ git add <기획서 경로>
 - 쓸 파일 밖의 파일 수정·삭제·이름 변경 (필요하면 고치지 말고 보고에 적는다)
 - git 명령 중 상태를 바꾸는 것(add·commit·checkout·switch·stash·reset·restore 등)
 - 의존성 설치·lockfile 변경, 저장소 전체 포매터 실행, 빌드 산출물 폴더를 지우는 명령
-- 저장소 전체 빌드·테스트(이 세션이 합친 뒤 돌린다). 쓸 파일에 대한 단위 테스트·문법 확인처럼 공용 산출물을 쓰지 않는 검증만 한다
+- 빌드 도구를 거치는 빌드·테스트(SwiftPM·Gradle·Xcode·cargo·`tsc -b`·jest 등 — 공용 빌드 폴더·캐시에 써서 동시에 돌리면 잠금이 걸리거나 상태가 깨진다. 이 세션이 합친 뒤 돌린다)
+- 확인은 파일 하나만 읽는 문법 검사(`node --check`·`python -m py_compile`·`swiftc -parse` 등)만 한다
 끝나면 다음을 <W>/dev-<k>.md 에 쓰고 최종 답변에도 그대로 적는다:
 - 바꾼 파일 목록, 하위 작업에서 못 한 것과 이유, 쓸 파일 밖에서 고쳐야 할 것(공용 파일 등), 직접 돌린 검증과 결과
 ```
 
 - 일꾼의 보고가 비거나 한 줄만 오는 일이 있다. 결과는 `<W>/dev-<k>.md`와 실제 파일로 판정한다.
 - 정체된 일꾼은 기다리지 말고 중단시키고 그 하위 작업을 직접 처리한다.
+- 일꾼이 실패로 끝나면(Codex `.done`이 0이 아님, 오류 종료) 또는 `<W>/dev-<k>.md`가 없으면 완료로 보지 않는다. 8.4의 2(범위 밖 변경 확인)를 거친 뒤 그 하위 작업을 직접 처리하고 보고에 적는다.
 
 ### 8.4 통합과 게이트
 
 1. **산출물을 직접 읽는다.** 일꾼의 완료 보고를 근거로 삼지 않는다. 바뀐 파일을 열어 하위 작업의 요구사항과 공용 기반에 맞는지 확인한다.
-2. **쓸 파일 밖의 변경을 찾는다.** `git status --porcelain --untracked-files=all`의 목록과 스냅숏(8.3)을 비교해, 8.2의 쓸 파일 밖에서 일꾼이 바꾼 파일을 찾는다. 있으면 내용을 확인해 받아들이거나 되돌리고(무인 실행은 되돌린다), 어느 쪽이든 보고에 적는다. 되돌릴 때는 스냅숏으로 돌린다 — `git restore`·`git checkout -- <파일>`로 HEAD까지 돌리면 이 세션이 앞서 만든 변경도 사라진다:
-   - 추적 파일: `git restore --source=<snap> --worktree -- <파일>` (인덱스는 건드리지 않는다)
+2. **쓸 파일 밖의 변경을 찾는다.** 파일 목록(`git status`)이 아니라 **내용**을 스냅숏(8.3)과 비교한다 — 이미 바뀌어 있던 파일을 일꾼이 다시 고치면 목록은 그대로다:
+   - 추적 파일: `git -c core.quotePath=false diff --name-only "$(cat "<W>/snap")"` (스냅숏 이후 내용이 바뀌거나 지워진 파일)
+   - 미추적 파일: 지금의 `git -c core.quotePath=false ls-files --others --exclude-standard`와 `before-untracked.txt`의 합집합에서, 새로 생긴 것·사라진 것·`<W>/before/`의 사본과 내용이 다른 것(`cmp`)
+
+   이 중 8.2의 쓸 파일 밖에 있는 것이 일꾼의 범위 밖 변경이다. 있으면 내용을 확인해 받아들이거나 되돌리고(무인 실행은 되돌린다), 어느 쪽이든 보고에 적는다. 되돌릴 때는 스냅숏으로 돌린다 — `git restore`·`git checkout -- <파일>`로 HEAD까지 돌리면 이 세션이 앞서 만든 변경도 사라진다:
+   - 추적 파일: `git restore --source="$(cat "<W>/snap")" --worktree -- <파일>` (인덱스는 건드리지 않는다)
    - 스냅숏 때 있던 미추적 파일: `<W>/before/`의 사본으로 덮어쓴다
-   - 일꾼이 새로 만든 파일: 지운다
+   - 일꾼이 새로 만든 파일, 스냅숏 트리에 없는 경로(스냅숏 때 삭제돼 있던 파일)를 일꾼이 만든 것: 지운다
 3. **공용 파일을 고친다.** 일꾼들이 "쓸 파일 밖에서 고쳐야 할 것"으로 보고한 것을 포함해, 공용 파일은 이 세션이 한 번에 고친다.
 4. **게이트를 돌린다.** 합친 결과로 0단계의 게이트 전체를 돌린다(각 일꾼의 부분 검증은 게이트가 아니다). 실패하면 이 세션이 고친다. 고칠 범위가 크고 다시 독립인 하위 작업으로 나뉘면 8.2부터 다시 해도 된다.
 
