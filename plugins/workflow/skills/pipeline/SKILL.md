@@ -431,7 +431,7 @@ git add <기획서 경로>
 - git 명령 중 상태를 바꾸는 것(add·commit·checkout·switch·stash·reset·restore 등)
 - 의존성 설치·lockfile 변경, 저장소 전체 포매터 실행, 빌드 산출물 폴더를 지우는 명령
 - 빌드 도구를 거치는 빌드·테스트(SwiftPM·Gradle·Xcode·cargo·`tsc -b`·jest 등 — 공용 빌드 폴더·캐시에 써서 동시에 돌리면 잠금이 걸리거나 상태가 깨진다. 이 세션이 합친 뒤 돌린다)
-- 확인은 파일 하나만 읽는 문법 검사(`node --check`·`python -m py_compile`·`swiftc -parse` 등)만 한다
+- 확인은 파일 하나만 읽는 문법 검사(`node --check`·`python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' <파일>`·`swiftc -parse` 등)만 한다. 캐시·부산물 파일을 쓰는 검사(`python -m py_compile`은 `__pycache__`를 쓴다)는 쓰지 않는다
 끝나면 다음을 <W>/dev-<k>.md 에 쓰고 최종 답변에도 그대로 적는다:
 - 바꾼 파일 목록, 하위 작업에서 못 한 것과 이유, 쓸 파일 밖에서 고쳐야 할 것(공용 파일 등), 직접 돌린 검증과 결과
 ```
@@ -444,7 +444,7 @@ git add <기획서 경로>
 
 1. **산출물을 직접 읽는다.** 일꾼의 완료 보고를 근거로 삼지 않는다. 바뀐 파일을 열어 하위 작업의 요구사항과 공용 기반에 맞는지 확인한다.
 2. **쓸 파일 밖의 변경을 찾는다.** 파일 목록(`git status`)이 아니라 **내용**을 스냅숏(8.3)과 비교한다 — 이미 바뀌어 있던 파일을 일꾼이 다시 고치면 목록은 그대로다:
-   - 추적 파일: `git -c core.quotePath=false diff --name-only "$(cat "<W>/snap")"` (스냅숏 이후 내용이 바뀌거나 지워진 파일)
+   - 추적 파일: `git -c core.quotePath=false diff --no-renames --name-only "$(cat "<W>/snap")"` (스냅숏 이후 내용이 바뀌거나 지워진 파일. `--no-renames` — 이름 변경으로 묶이면 옮겨진 원본의 삭제가 목록에서 빠진다)
    - 미추적 파일: 지금의 `git -c core.quotePath=false ls-files --others --exclude-standard`와 `before-untracked.txt`의 합집합에서, 새로 생긴 것·사라진 것·`<W>/before/`의 사본과 내용이 다른 것(`cmp`)
 
    이 중 8.2의 쓸 파일 밖에 있는 것이 일꾼의 범위 밖 변경이다. 있으면 내용을 확인해 받아들이거나 되돌리고(무인 실행은 되돌린다), 어느 쪽이든 보고에 적는다. 되돌릴 때는 스냅숏으로 돌린다 — `git restore`·`git checkout -- <파일>`로 HEAD까지 돌리면 이 세션이 앞서 만든 변경도 사라진다:
