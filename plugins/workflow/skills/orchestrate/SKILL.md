@@ -1,7 +1,7 @@
 ---
 name: orchestrate
 description: 여러 이슈를 병렬로 진행합니다. 설계서의 태스크(또는 이슈 목록)를 이슈·의존 관계로 만들고 묶음으로 나눈 뒤, 이슈마다 별도 worktree에서 /pipeline 무인 실행 일꾼을 돌리고, 끝난 PR을 묶음마다 한 번 확인받아 차례로 병합합니다. v1.0 MVP처럼 이슈가 많은 작업에 씁니다.
-argument-hint: "<설계서 경로 | --issues=N,N,... | --parent=N> [--parallel=N] [--plan-only] [--retry=N,N,...] [--base=<branch>] [--no-codex] [-h|--help]"
+argument-hint: "<설계서 경로 | --issues=N,N,... | --parent=N> [--parallel=N] [--dev-parallel=N] [--plan-only] [--retry=N,N,...] [--base=<branch>] [--no-codex] [-h|--help]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill
 ---
 
@@ -39,6 +39,7 @@ GitHub 작업은 `gh` CLI로 한다(`gh auth status`로 인증 확인). 의존 �
 - `--issues=N,N,...`: 이미 있는 이슈들로 진행 (이슈 생성 생략, 의존은 이슈의 blocked-by를 읽음)
 - `--parent=N`: 상위 이슈 N의 sub-issue들로 진행. **이어받기**도 이것으로 한다
 - `--parallel=N`: 동시에 돌릴 일꾼 수 (기본 3, 1~5). 범위 밖이면 기본값을 쓰고 경고한다
+- `--dev-parallel=N`: 일꾼마다 pipeline 8단계에서 동시에 돌릴 구현 일꾼 수 (기본 2, 1~5). 범위 밖이면 기본값을 쓰고 경고한 뒤 일꾼에게 넘긴다. 한꺼번에 도는 에이전트는 최대 `--parallel` × `--dev-parallel`개이므로(기본 6) 사용량·로컬 빌드 자원에 맞춰 줄인다. `1`이면 이슈 안 병렬 구현을 끈다
 - `--plan-only`: 1단계(이슈·의존·묶음 생성과 확인)까지만 하고 멈춘다
 - `--retry=N,N,...`: "중단(사람 대기)"으로 표시된 이슈 중 사람이 원인을 정리한 것을 다시 맡긴다(아래 "중단 표시")
 - `--base=<branch>`: base 브랜치. 미지정 시 `/pipeline`과 같은 방법으로 추론
@@ -68,6 +69,7 @@ Example: /orchestrate docs/design/v1.0-mvp.md
   --issues=N,...  이미 있는 이슈로 진행        --parent=N     상위 이슈의 sub-issue로 진행·이어받기
   --parallel=N    동시 일꾼 수 (기본 3, 1~5)   --plan-only    계획까지만
   --retry=N,...   중단된 이슈 다시 맡기기      --base=<b>     base 브랜치
+  --dev-parallel=N 일꾼 안의 병렬 구현 수 (기본 2, 1이면 끔)
   --no-codex      일꾼 리뷰의 Codex 교차 리뷰 끄기
   -h, --help      이 도움말
 
@@ -209,7 +211,7 @@ gh issue edit <n> -R <owner>/<repo> --add-blocked-by <m>                        
    실패하면 아무것도 고치지 말고 4로 간다.
 2. [준비 명령: <0단계 4에서 정한 복사·링크·설치 명령>]
 3. /workflow:pipeline skill(Codex는 $workflow:pipeline)을 다음 인자로 실행한다:
-   <N> --stop-at=12 --unattended --type=<type> --area=<area> --branch=<branch> --base=<base> [--gate="<게이트>"] [--no-codex]
+   <N> --stop-at=12 --unattended --type=<type> --area=<area> --branch=<branch> --base=<base> --dev-parallel=<dev-parallel> [--gate="<게이트>"] [--no-codex]
    게이트가 코드가 아닌 환경 문제(파일 없음·포트 사용 중·락·시뮬레이터)로 실패하면 코드를 고치지 말고 중단한다.
 4. 끝나면(완료든 중단이든) pipeline의 최종 보고 전체를 <W>/worker-<N>.md 에 쓰고, 최종 답변에도 그대로 적는다.
 force push·base 직접 커밋·병합은 하지 않는다. pipeline이 중단을 보고하면 그대로 멈춘다.
@@ -291,7 +293,7 @@ force push·base 직접 커밋·병합은 하지 않는다. pipeline이 중단�
 
 - **force push · base 브랜치 직접 커밋 · 다른 사람의 PR 수정을 하지 않는다.** 4.2의 `git reset --hard <pre>`는 push하지 않은 로컬 병합 커밋을 되돌릴 때만 쓴다.
 - 일꾼에게 병합을 맡기지 않는다. 병합은 4단계에서 확인을 받은 뒤 이 세션이 차례로 한다.
-- 같은 체크아웃에서 일꾼을 둘 이상 돌리지 않는다(worktree 격리). dirty한 worktree·체크아웃은 지우거나 stash하지 않고 멈춘다.
+- 같은 체크아웃에서 일꾼을 둘 이상 돌리지 않는다(worktree 격리). 일꾼 안의 pipeline 8.3 구현 일꾼은 git 상태를 바꾸지 않고 서로 다른 파일만 고치므로 그 일꾼의 worktree를 함께 쓴다(예외). dirty한 worktree·체크아웃은 지우거나 stash하지 않고 멈춘다.
 - 규약에 없는 라벨·milestone을 만들지 않는다.
 - 일꾼의 무인 실행은 게이트·리뷰 기준을 낮추지 않는다. 중단은 실패가 아니라 "사람이 정할 것"이다 — 기본값을 골라 넘기지 않고, `--retry` 전에는 다시 맡기지 않는다.
 - 검증하지 않은 것을 검증했다고 보고하지 않는다. 자가 리뷰에는 작성자=리뷰어 사각이 있다.
