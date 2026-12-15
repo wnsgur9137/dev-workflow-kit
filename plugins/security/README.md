@@ -98,8 +98,8 @@
 > **0.10.0 으로 올린 뒤 첫 스캔에서 30일 지난 리포트가 바로 지워집니다 (되돌릴 수 없음)**
 > - 먼저 확인: `~/.claude/plugins/cache/dev-workflow-kit/security/<버전>/scripts/cleanup.sh --dry-run`
 > - 가장 안전한 방법: **업그레이드 전에** 남길 리포트를 `reports/` 밖의 다른 폴더로 복사하세요. 폴더 이름을 바꿔도 됩니다(`<run-id>` 형식이 아니면 건드리지 않습니다). `reports` 자체를 링크로 다른 곳에 두었다면 **그 대상 폴더도 같은 규칙으로 정리**되니, 보관용 사본은 링크 대상이 아닌 별도 폴더에 두세요
-> - 보관 기간 늘리기(1~3650일): 스캔은 Claude Code 가 실행하므로 **Claude Code 가 보는 환경**에 넣어야 합니다. 다른 터미널에서 `export` 한 것은 이미 떠 있는 세션에 전달되지 않습니다. `~/.claude/settings.json` 에 `"env": {"DWK_SECURITY_RETENTION_DAYS": "90"}` 을 넣거나, 셸 설정 파일(`~/.zshrc` 등)에 `export DWK_SECURITY_RETENTION_DAYS=90` 을 넣은 뒤 Claude Code 를 다시 시작하세요. 스캔 출력의 "보관 기간(N일)" 으로 적용됐는지 확인할 수 있습니다
-> - 직접 정리: `cleanup.sh [--days N] [--dry-run]`. 나이는 폴더 이름의 시각으로 판정하고, 다른 이름·링크는 건드리지 않습니다. 자동 정리는 `DWK_SECURITY_RETENTION_DAYS` 를 따르므로 `--days` 로 길게 잡아도 다음 스캔에서 그 기간으로 다시 정리됩니다
+> - 보관 기간 늘리기(1~3650일): 가장 간단한 방법은 설정 폴더에 숫자 한 줄을 쓰는 것입니다 — `echo 90 > ~/.config/dev-workflow-kit/security/retention-days`. 다음 스캔부터 바로 적용됩니다(Claude Code 를 다시 시작하지 않아도 됨). 값이 잘못되면(`90일` 등) 리포트를 지우지 않고 경고합니다. 환경변수 `DWK_SECURITY_RETENTION_DAYS` 가 있으면 그것이 우선합니다. 환경변수는 **Claude Code 가 보는 환경**에 넣어야 합니다 — `~/.claude/settings.json` 의 `"env": {"DWK_SECURITY_RETENTION_DAYS": "90"}` 또는 셸 설정 파일의 `export` 뒤 Claude Code 재시작. 스캔 출력의 "보관 기간(N일)" 으로 적용됐는지 확인할 수 있습니다
+> - 직접 정리: `cleanup.sh [--days N] [--dry-run]`. 나이는 폴더 이름의 시각으로 판정하고, 다른 이름·링크는 건드리지 않습니다. 자동 정리는 위 설정(환경변수 > `retention-days` 파일 > 30일)을 따르므로 `--days` 로 길게 잡아도 다음 스캔에서 그 기간으로 다시 정리됩니다
 
 ## 권한 설정
 
@@ -153,7 +153,7 @@
 | scan-web "55초 안에 응답하지 않았습니다" | 개발 서버의 첫 요청 컴파일·콜드 스타트 | 브라우저로 한 번 열어 둔 뒤 다시 실행 |
 | scan-web·scan-app "격리 확인 실패" | 컨테이너에서 프록시를 거치지 않는 통신이 됨(오래된 Docker 엔진의 DNS 누출, `~/.docker/config.json` 의 `proxies`, 런타임 네트워크 설정), 또는 (scan-web) 프록시가 허용목록 밖 요청을 막지 않음 | Docker 엔진을 올리고 `proxies` 설정을 확인하세요. 대상에는 요청하지 않고 멈춥니다 |
 | Claude 가 스캔 도중 끊김 | Bash 도구의 기본 시간 제한(2분) | 스킬은 백그라운드로 실행하게 돼 있습니다. 직접 실행할 때는 터미널에서 돌리세요 |
-| 오래된 리포트가 사라짐 | 보관 기간(30일)이 지나 스캔 시 자동 정리 | 지운 이름은 새 실행의 `run.log` 에 남습니다. 기간은 `DWK_SECURITY_RETENTION_DAYS`(Claude Code 가 보는 환경)로 바꿉니다 |
+| 오래된 리포트가 사라짐 | 보관 기간(30일)이 지나 스캔 시 자동 정리 | 지운 이름은 새 실행의 `run.log` 에 남습니다. 기간은 `~/.config/dev-workflow-kit/security/retention-days` 파일(숫자 한 줄)이나 `DWK_SECURITY_RETENTION_DAYS`(Claude Code 가 보는 환경)로 바꿉니다 |
 | "이전 실행과 비교" 가 비교하지 않음 | 같은 대상의 직전 실행이 없음, 이전 버전 리포트, 도구 실패·부분 결과, 규칙·도구가 바뀜 | summary 에 이유가 적혀 있습니다. 원인이 없어진 실행의 **다음 실행부터** 비교됩니다(도구가 계속 실패하면 계속 비교하지 않음) |
 | summary 에 "Semgrep 이 N개 파일의 일부를 점검하지 못했습니다" | 파싱하지 못하는 문법·타임아웃 | `raw/semgrep.json` 의 `errors` 를 확인하세요. 그 파일의 결과는 베이스라인 비교에서도 빠집니다 |
 

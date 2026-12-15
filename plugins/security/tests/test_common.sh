@@ -500,6 +500,42 @@ test_new_run_removes_reports_past_retention() {
   assert_contains "$(cat "$SEC_TMP/err")" "보관 기간(30일)이 지난 리포트 1개를 지웠습니다"
 }
 
+# 이슈 #39 R2-W1: 설정 폴더의 retention-days 파일로 보관 기간을 정한다 (환경변수가 우선, cleanup.sh 도 같은 값)
+test_new_run_and_cleanup_script_read_retention_days_file() {
+  load_common
+  unset DWK_SECURITY_RETENTION_DAYS
+  sec_init_dirs
+  local d10 d40
+  d10=$(_run_id_days_ago 10 code)
+  d40=$(_run_id_days_ago 40 app)
+  mkdir -p "$SEC_DATA/reports/$d10/raw" "$SEC_DATA/reports/$d40/raw"
+  printf '# 보관 기간(일)\n60\n' >"$SEC_CONF/retention-days"
+  sec_new_run web 2>"$SEC_TMP/err" || fail "sec_new_run 실패"
+  [ -d "$SEC_DATA/reports/$d40" ] || fail "파일의 60일을 따르지 않고 40일 리포트를 지움"
+  assert_not_contains "$(cat "$SEC_TMP/err")" "경고"
+  DWK_SECURITY_RETENTION_DAYS=20 assert_status 0 "$PLUGIN_DIR/scripts/cleanup.sh" --dry-run
+  assert_contains "$OUT" "지울 대상: 1개 — 20일보다 오래됨"     # 환경변수 우선
+  echo 5 >"$SEC_CONF/retention-days"
+  assert_status 0 "$PLUGIN_DIR/scripts/cleanup.sh" --dry-run
+  assert_contains "$OUT" "지울 대상: 2개 — 5일보다 오래됨"
+  # 잘못된 값이면 아무것도 지우지 않고 경고한다 — 스캔은 계속 (fail-closed, PR #65 리뷰)
+  echo 90일 >"$SEC_CONF/retention-days"
+  sec_new_run code 2>"$SEC_TMP/err" || fail "sec_new_run 실패"
+  assert_contains "$(cat "$SEC_TMP/err")" "보관 기간 설정 파일의 값이 잘못됐습니다"
+  assert_contains "$(cat "$SEC_TMP/err")" "오래된 리포트를 다 정리하지 못했습니다"
+  assert_contains "$(cat "$SEC_LOG_FILE")" "리포트 정리 경고: 실패: 보관 기간 설정 파일의 값이 잘못됐습니다"
+  [ -d "$SEC_DATA/reports/$d40" ] || fail "잘못된 값인데 리포트를 지움"
+  [ -d "$SEC_DATA/reports/$d10" ] || fail "잘못된 값인데 리포트를 지움"
+  assert_status 1 "$PLUGIN_DIR/scripts/cleanup.sh"
+  assert_contains "$OUT" "정리하지 못한 항목이 있습니다"
+  assert_not_contains "$OUT" "오래된 리포트가 없습니다"
+  [ -d "$SEC_DATA/reports/$d40" ] || fail "cleanup.sh 가 잘못된 값으로 지움"
+  # cleanup.sh --days-file --dry-run 은 인자 오류로 멈추고 지우지 않는다
+  rm -f "$SEC_CONF/retention-days"
+  assert_status 2 "$PLUGIN_DIR/scripts/cleanup.sh" --days-file --dry-run
+  [ -d "$SEC_DATA/reports/$d40" ] || fail "--days-file --dry-run 이 실제로 지움"
+}
+
 test_new_run_continues_when_cleanup_fails() {
   load_common
   sec_init_dirs
