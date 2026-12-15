@@ -44,8 +44,15 @@ class FakeGitHub:
         self.replies: list[tuple[int, str]] = []
         self.next_reaction = 1000
 
+        self.closed: set[int] = set()
+
     def me(self):
         return "me"
+
+    def pull(self, repo, n):
+        if n in self.closed:
+            return None
+        return pr(n, head=f"h{n}")
 
     def open_prs(self, repo):
         return list(self.prs)
@@ -280,6 +287,7 @@ class CommentTriggerTest(BaseCase):
         self.assertTrue(self.h.gh.replies[0][1].startswith(ar.MARKER))
 
     def test_closed_pr_rejected(self):
+        self.h.gh.closed.add(9)
         self.h.gh.comments = [comment(n=9)]
         self.h.run()
         self.assertEqual(self.h.calls, [])
@@ -335,7 +343,8 @@ class CommentTriggerTest(BaseCase):
         self.h.gh.comments = [c]
         self.h.run()
         self.assertIn((c["id"], "confused"), self.h.gh.added)
-        self.assertIn("head가 바뀜", self.h.gh.replies[-1][1])
+        self.assertIn("pr-review가 중단함(Step 10.3)", self.h.gh.replies[-1][1])
+        self.assertNotIn("head가 바뀜", self.h.gh.replies[-1][1], "사유 원문은 로컬 로그에만")
 
     def test_comment_beats_initial_in_same_tick(self):
         self.h.cfg["initial_review"]["enabled"] = True
@@ -346,9 +355,93 @@ class CommentTriggerTest(BaseCase):
         self.assertIn("--mode=strict", self.h.prompt())
 
 
+class ReviewFixesTest(BaseCase):
+    """PR #68 리뷰 반영: 남은 요청 이어 처리·공개 사유·목록 밖 PR·요청 합치기·Codex 도구."""
+
+    def setUp(self):
+        super().setUp()
+        self.h = self.harness(cfg_over={"initial_review": {"enabled": False}})
+        self.h.gh.prs = [pr(1), pr(2)]
+
+    def test_pending_survives_crash_and_resumes(self):
+        c1, c2 = comment(1), comment(2)
+        self.h.gh.comments = [c1, c2]
+        calls = []
+
+        def crash_on_second(cmd, cwd, timeout):
+            calls.append(cmd)
+            if len(calls) == 2:
+                raise KeyboardInterrupt  # 처리 중 프로세스가 끝남
+            return 0, POSTED
+
+        self.h.claude = crash_on_second
+        with self.assertRaises(KeyboardInterrupt):
+            self.h.run()
+        saved = json.loads((self.tmp / "state.json").read_text())
+        self.assertEqual([j["number"] for j in saved["pending"]], [2])
+        # 다음 실행: 새 코멘트가 없어도 남은 요청을 처리한다
+        self.h.state = saved
+        self.h.claude = Harness.claude.__get__(self.h)
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertIn("/pull/2 ", self.h.prompt() + " ")
+        self.assertEqual(self.h.state["pending"], [])
+        self.assertIn((c2["id"], "rocket"), self.h.gh.added)
+
+    def test_eyes_only_is_not_done(self):
+        c = comment()
+        self.h.gh.reactions_by[c["id"]] = [{"content": "eyes", "user": {"login": "me"}}]
+        self.h.gh.comments = [c]
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+
+    def test_failure_reply_hides_raw_output(self):
+        self.h.outputs = [json.dumps({"is_error": True, "result": "auth failed at /Users/me/.config/gh"})]
+        self.h.gh.comments = [comment()]
+        self.h.run()
+        reply = self.h.gh.replies[-1][1]
+        self.assertNotIn("/Users/me", reply)
+        self.assertIn("claude 실행 오류", reply)
+        self.assertIn(".log", reply)
+
+    def test_pr_outside_list_checked_individually(self):
+        self.h.gh.comments = [comment(n=500)]
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertIn("/pull/500", self.h.prompt())
+
+    def test_merge_keeps_full_and_eyes(self):
+        c1, c2 = comment(), comment(body="/auto-review full")
+        self.h.gh.comments = [c1, c2]
+        self.h.run()
+        self.assertEqual(len(self.h.calls), 1)
+        self.assertIn("--full", self.h.prompt())
+        self.assertEqual(len(self.h.gh.deleted), 2, "두 코멘트의 👀를 모두 지움")
+
+    def test_codex_tools_added_only_when_enabled(self):
+        self.h.gh.comments = [comment()]
+        self.h.run()
+        tools = self.h.calls[-1][self.h.calls[-1].index("--allowedTools") + 1]
+        self.assertNotIn("codex", tools)
+        self.h.cfg["review"]["codex"] = True
+        self.h.clock.advance(30)
+        self.h.gh.comments.append(comment(body="/auto-review full", at=self.h.clock.t))
+        self.h.run()
+        cmd = self.h.calls[-1]
+        self.assertNotIn("--no-codex", cmd[2])
+        self.assertIn("Bash(codex login status)", cmd[cmd.index("--allowedTools") + 1])
+
+
 class HelperTest(unittest.TestCase):
     def test_judge(self):
         self.assertEqual(ar.AutoReview.judge(0, POSTED)[0], True)
+        ok, _, public = ar.AutoReview.judge(1, json.dumps({"is_error": True, "result": "/Users/me/secret 경로 오류"}))
+        self.assertFalse(ok)
+        self.assertEqual(public, "claude 실행 오류")
+        ok, _, public = ar.AutoReview.judge(1, "Traceback /Users/me/x\n[stderr]\nboom")
+        self.assertNotIn("/Users", public)
+        self.assertEqual(ar.AutoReview.judge(124, "")[2], "시간 초과")
+        self.assertEqual(ar.AutoReview.judge(0, STOPPED)[2], "pr-review가 중단함(Step 10.3)")
         self.assertEqual(ar.AutoReview.judge(0, STOPPED)[0], False)
         self.assertFalse(ar.AutoReview.judge(1, json.dumps({"is_error": True, "result": "x"}))[0])
         self.assertFalse(ar.AutoReview.judge(0, "아무 출력")[0])
@@ -394,6 +487,17 @@ class CliTest(BaseCase):
             self.assertEqual(ar.main(["reset", "https://github.com/octo/app/pull/3"]), 0)
         ps = json.loads((self.tmp / "state.json").read_text())["repos"]["octo/app"]["prs"]["3"]
         self.assertEqual(ps, {"seen_head": "x"})
+
+    def test_reset_waits_for_running_lock(self):
+        ar.write_json_atomic(self.tmp / "state.json", {"repos": {"octo/app": {"prs": {"3": {"reviewed": True}}}}})
+        lock = ar.acquire_lock(self.tmp)
+        try:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(ar.main(["reset", "octo/app#3"]), 1)
+        finally:
+            lock.close()
+        ps = json.loads((self.tmp / "state.json").read_text())["repos"]["octo/app"]["prs"]["3"]
+        self.assertTrue(ps["reviewed"], "실행 중에는 고치지 않음")
 
     def test_init_rejects_bad_repo(self):
         with redirect_stdout(io.StringIO()), redirect_stdout(io.StringIO()):

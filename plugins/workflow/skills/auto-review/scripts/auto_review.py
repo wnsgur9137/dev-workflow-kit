@@ -27,7 +27,12 @@ from pathlib import Path
 LABEL = "com.dwk.auto-review"
 MARKER = "<!-- dwk:auto-review -->"
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-DONE_REACTIONS = {"eyes", "rocket", "confused"}
+DONE_REACTIONS = {"rocket", "confused"}  # 👀는 "받음"일 뿐 처리 완료가 아니다 (state.pending이 이어서 처리)
+OPEN_PR_LIMIT = 1000
+CODEX_TOOLS = [  # pr-review의 Codex 교차 리뷰 절차(templates/codex-review/procedure.md)가 쓰는 명령
+    "Bash(command -v codex)", "Bash(codex login status)",
+    "Bash(perl -e 'alarm 900; exec @ARGV' codex exec *)", "Bash(echo *)",
+]
 
 DEFAULT_CONFIG: dict = {
     "repos": [],
@@ -147,9 +152,23 @@ class GitHub:
         return self._run(["api", "user", "--jq", ".login"]).strip()
 
     def open_prs(self, repo: str) -> list[dict]:
-        out = self._run(["pr", "list", "-R", repo, "--state", "open", "--limit", "200", "--json",
-                         "number,url,isDraft,headRefOid,createdAt,author"])
+        out = self._run(["pr", "list", "-R", repo, "--state", "open", "--limit", str(OPEN_PR_LIMIT),
+                         "--json", "number,url,isDraft,headRefOid,createdAt,author"])
         return json.loads(out or "[]")
+
+    def pull(self, repo: str, number: int) -> dict | None:
+        """열린 PR이면 open_prs와 같은 형태, 닫혔거나 없으면 None."""
+        try:
+            out = self._run(["api", f"repos/{repo}/pulls/{number}", "--jq",
+                             "{state, url: .html_url, isDraft: .draft, headRefOid: .head.sha, "
+                             "createdAt: .created_at, author: {login: .user.login, is_bot: (.user.type == \"Bot\")}}"])
+        except GhError:
+            return None
+        pr = json.loads(out)
+        if pr.pop("state", "") != "open":
+            return None
+        pr["number"] = number
+        return pr
 
     def comments_since(self, repo: str, since: str) -> list[dict]:
         out = self._run(["api", f"repos/{repo}/issues/comments?since={since}&per_page=100",
@@ -253,7 +272,9 @@ class AutoReview:
     def collect_repo(self, repo: str) -> list[dict]:
         rs = self.repo_state(repo)
         t_now = self.clock()
-        prs = {p["number"]: p for p in self.gh.open_prs(repo)}
+        listed = self.gh.open_prs(repo)
+        prs = {p["number"]: p for p in listed}
+        complete = len(listed) < OPEN_PR_LIMIT
         jobs: list[dict] = []
 
         # 열린 PR: head가 바뀐 시각 기록
@@ -262,14 +283,15 @@ class AutoReview:
             if ps.get("seen_head") != p["headRefOid"]:
                 ps["seen_head"], ps["seen_at"] = p["headRefOid"], iso(t_now)
         # 닫힌 PR 중 리뷰 기록이 없는 것은 지운다 (다시 열리면 새로 판정)
-        for key in [k for k, v in rs["prs"].items() if int(k) not in prs and not v.get("reviewed")]:
-            del rs["prs"][key]
+        if complete:
+            for key in [k for k, v in rs["prs"].items() if int(k) not in prs and not v.get("reviewed")]:
+                del rs["prs"][key]
 
         cmd_jobs: dict[int, dict] = {}
         if self.cfg["comment_trigger"]["enabled"]:
             for job in self.collect_comments(repo, rs, prs, t_now):
-                if job["number"] in cmd_jobs:  # 같은 PR 요청은 하나로 합친다
-                    cmd_jobs[job["number"]]["comments"].extend(job["comments"])
+                if job["number"] in cmd_jobs:
+                    merge_job(cmd_jobs[job["number"]], job)
                 else:
                     cmd_jobs[job["number"]] = job
             jobs.extend(cmd_jobs.values())
@@ -333,7 +355,7 @@ class AutoReview:
                 continue
             job["head"] = prs[number]["headRefOid"]
             self.log(f"{tag}: 요청 받음 {tokens or ''}")
-            job["eyes"] = {cid: self.react(repo, cid, "eyes") for cid in job["comments"]}
+            job["eyes"] = {str(cid): self.react(repo, cid, "eyes") for cid in job["comments"]}
             jobs.append(job)
         return jobs
 
@@ -356,7 +378,10 @@ class AutoReview:
                     " [full] [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...]"
                     " [--no-suggest] [--no-codex]`")
         if job["number"] not in prs:
-            return "닫혔거나 병합된 PR입니다."
+            pr = self.gh.pull(job["repo"], job["number"])  # 목록 상한 밖의 열린 PR일 수 있음
+            if pr is None:
+                return "닫혔거나 병합된 PR입니다."
+            prs[job["number"]] = pr
         ps = self.pr_state(job["repo"], job["number"])
         cooldown = self.cfg["limits"]["per_pr_cooldown_min"]
         if ps.get("last_review_at"):
@@ -374,10 +399,26 @@ class AutoReview:
             self.log("설정에 repos가 비어 있습니다 — 할 일 없음")
             return
         self.me = self.gh.me()
-        jobs = self.collect()
+        # 지난 실행이 처리하지 못하고 끝난 코멘트 요청(👀만 달린 것)을 먼저 이어서 처리한다
+        pending: dict[str, dict] = {pkey(j): j for j in self.state.get("pending", [])}
+        if pending:
+            self.log(f"지난 실행에서 남은 요청 {len(pending)}건을 이어서 처리합니다")
+        initial = []
+        for job in self.collect():
+            if job["kind"] != "comment":
+                if pkey(job) not in pending:  # 이어서 처리할 요청이 같은 PR을 리뷰한다
+                    initial.append(job)
+            elif pkey(job) in pending:
+                merge_job(pending[pkey(job)], job)
+            else:
+                pending[pkey(job)] = job
+        # 커서를 저장하기 전에 처리할 코멘트 요청을 함께 저장한다 (도중에 끝나도 다음 실행이 이어 감)
+        self.state["pending"] = list(pending.values())
         self.save()
-        for job in jobs:
+        for job in list(pending.values()) + initial:
             self.process(job)
+            if job["kind"] == "comment":
+                self.state["pending"] = [j for j in self.state["pending"] if pkey(j) != pkey(job)]
             self.save()
 
     def process(self, job: dict) -> None:
@@ -400,8 +441,8 @@ class AutoReview:
         self.log(f"{tag}: 리뷰 시작 (cwd={cwd})")
         code, out = self.claude_runner(cmd, cwd, self.cfg["review"]["timeout_min"] * 60)
         d["count"] += 1
-        ok, summary = self.judge(code, out)
-        self.save_run(job, cmd, code, out)
+        ok, summary, public = self.judge(code, out)
+        logname = self.save_run(job, cmd, code, out)
         ps = self.pr_state(repo, n)
         if ok:
             ps.update(reviewed=True, reviewed_head=job["head"], last_review_at=iso(self.clock()),
@@ -412,7 +453,8 @@ class AutoReview:
         else:
             self.log(f"{tag}: 실패 — {summary}")
             if job["kind"] == "comment":
-                self.finish_comments(job, ok=False, reason=f"리뷰를 게시하지 못했습니다: {summary}")
+                self.finish_comments(job, ok=False, reason=(
+                    f"리뷰를 게시하지 못했습니다: {public}. 자세한 내용은 리뷰를 돌린 기기의 로그({logname})에 있습니다."))
             else:
                 ps["attempts"] = ps.get("attempts", 0) + 1
                 if ps["attempts"] >= self.cfg["initial_review"]["max_attempts"]:
@@ -432,8 +474,10 @@ class AutoReview:
         if not rv["suggest"] and "--no-suggest" not in opts:
             opts.append("--no-suggest")
         prompt = "/workflow:pr-review " + " ".join(args + opts)
+        tools = list(rv["allowed_tools"]) + ([t for t in CODEX_TOOLS if t not in rv["allowed_tools"]]
+                                             if rv["codex"] else [])
         cmd = [rv["claude_bin"], "-p", prompt, "--output-format", "json",
-               "--permission-mode", "dontAsk", "--allowedTools", ",".join(rv["allowed_tools"]),
+               "--permission-mode", "dontAsk", "--allowedTools", ",".join(tools),
                "--strict-mcp-config", "--no-session-persistence"]
         if rv["model"]:
             cmd += ["--model", rv["model"]]
@@ -448,29 +492,39 @@ class AutoReview:
         return w
 
     @staticmethod
-    def judge(code: int, out: str) -> tuple[bool, str]:
-        """pr-review 무인 실행의 마지막 줄 `무인 실행: 게시함(...) | 중단(...)`으로 성패를 정한다."""
+    def judge(code: int, out: str) -> tuple[bool, str, str]:
+        """pr-review 무인 실행의 마지막 줄 `무인 실행: 게시함(...) | 중단(...)`으로 성패를 정한다.
+
+        (성공 여부, 로컬 로그용 요약, PR 답글에 공개할 사유)를 돌려준다. 공개 사유는 정해진 문구와
+        pr-review의 중단 지점(`Step 10.3` 형식)만 담는다 — 오류 본문·경로는 로컬 로그에만 남긴다.
+        """
+        if code == 124:
+            return False, "시간 초과", "시간 초과"
         text = out
         try:
             data = json.loads(out.split("\n[stderr]\n", 1)[0])
             text = data.get("result") or ""
             if data.get("is_error"):
-                return False, neutralize(f"claude 오류: {text or data.get('subtype', '')}")
+                return False, neutralize(f"claude 오류: {text or data.get('subtype', '')}"), "claude 실행 오류"
         except (json.JSONDecodeError, AttributeError):
             pass
         found = re.findall(r"무인 실행:\s*(게시함|중단)\(([^\n]*)\)", text)
         if found:
             kind, detail = found[-1]
-            return kind == "게시함", neutralize(f"{kind}({detail})")
+            if kind == "게시함":
+                return True, neutralize(f"{kind}({detail})"), ""
+            m = re.match(r"\s*(Step [0-9][0-9.]*)", detail)
+            return False, neutralize(f"{kind}({detail})"), f"pr-review가 중단함({m.group(1) if m else '지점 불명'})"
         if code != 0:
-            return False, neutralize(f"종료 코드 {code}: {text[-200:]}")
-        return False, "결과 줄(`무인 실행: …`)을 찾지 못했습니다"
+            return False, neutralize(f"종료 코드 {code}: {text[-200:]}"), f"claude 실행 오류(종료 코드 {code})"
+        return False, "결과 줄(`무인 실행: …`)을 찾지 못했습니다", "결과를 확인하지 못함"
 
-    def save_run(self, job: dict, cmd: list[str], code: int, out: str) -> None:
+    def save_run(self, job: dict, cmd: list[str], code: int, out: str) -> str:
         d = self.home / "logs" / "runs"
         d.mkdir(parents=True, exist_ok=True)
         name = f"{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{job['repo'].replace('/', '_')}-{job['number']}.log"
         (d / name).write_text(f"$ {' '.join(cmd)}\nexit={code}\n\n{out}", encoding="utf-8")
+        return name
 
     # -------- GitHub 표시
     def react(self, repo: str, comment_id: int, content: str) -> int | None:
@@ -485,7 +539,7 @@ class AutoReview:
     def finish_comments(self, job: dict, ok: bool, reason: str = "") -> None:
         repo = job["repo"]
         for cid in job["comments"]:
-            eyes = (job.get("eyes") or {}).get(cid)
+            eyes = (job.get("eyes") or {}).get(str(cid))
             if eyes and not self.dry_run:
                 try:
                     self.gh.delete_reaction(repo, cid, eyes)
@@ -504,7 +558,32 @@ class AutoReview:
             write_json_atomic(self.home / "state.json", self.state)
 
 
+def pkey(job: dict) -> str:
+    return f"{job['repo']}#{job['number']}"
+
+
+def merge_job(into: dict, other: dict) -> None:
+    """같은 PR의 코멘트 요청을 하나로 합친다. `full`은 하나라도 있으면 유지, 👀 반응 ID도 합친다."""
+    into["comments"] = into["comments"] + [c for c in other["comments"] if c not in into["comments"]]
+    into.setdefault("eyes", {}).update(other.get("eyes") or {})
+    if "full" in other["options"] and "full" not in into["options"]:
+        into["options"] = into["options"] + ["full"]
+    into["head"] = other.get("head", into.get("head"))
+
+
 # ---------------------------------------------------------------- 하위 명령
+
+def acquire_lock(h: Path):
+    """run과 reset이 state.json을 함께 고치지 않게 잡는 잠금. 잡지 못하면 None."""
+    h.mkdir(parents=True, exist_ok=True)
+    lock = open(h / "run.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
 
 def cmd_run(args) -> int:
     h = home()
@@ -512,11 +591,8 @@ def cmd_run(args) -> int:
     if not cfg_path.exists():
         print(f"설정 파일이 없습니다: {cfg_path} — 먼저 `init`을 실행하세요", file=sys.stderr)
         return 2
-    h.mkdir(parents=True, exist_ok=True)
-    lock = open(h / "run.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    lock = acquire_lock(h)
+    if lock is None:
         print("이미 실행 중입니다 — 이번 차례는 건너뜁니다")
         return 0
     log = Log(h / "logs" / "auto-review.log")
@@ -639,6 +715,10 @@ def cmd_reset(args) -> int:
         print("형식: owner/repo#N 또는 https://github.com/owner/repo/pull/N", file=sys.stderr)
         return 2
     repo, n = m.group(1), m.group(2)
+    lock = acquire_lock(home())
+    if lock is None:
+        print("auto-review가 지금 실행 중입니다 — 끝난 뒤 다시 실행하세요 (`status`의 최근 로그로 확인)")
+        return 1
     state_path = home() / "state.json"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     ps = state.get("repos", {}).get(repo, {}).get("prs", {}).get(n)
