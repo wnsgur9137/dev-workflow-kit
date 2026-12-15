@@ -243,6 +243,16 @@ class RedactTest(unittest.TestCase):
             "Cookie: x, sid=SECRET5": "Cookie: x, sid=[MASKED]",
             "Cookie: x; sid=SECRET6": "Cookie: x; sid=[MASKED]",
             "next=http%25253A%25252F%25252Fh%25252Fcb%25253Fcode%25253DSECRET3": "next=http://h/cb?code=[MASKED]",
+            # 이슈 #36 (PR #46 리뷰 후속): Cookie 값에 박힌 헤더의 값, URL 값의 ';' 뒤 꼬리, 첫 쌍이 없는 Set-Cookie 의 접힘
+            'Cookie: x, a=x-cookie:b=\\"SECRETX\\"': "Cookie: x, a=[MASKED]",
+            'Cookie: a=x-cookie:b=\\"SECRETX\\"; c=1': "Cookie: a=[MASKED]; c=[MASKED]",
+            'Cookie: a=1; b=x-cookie:c=\\"SECRETX\\" tail': "Cookie: a=[MASKED]; b=[MASKED] tail",
+            "Cookie: x, a=http://h/cb?code=1;SECRETX": "Cookie: x, a=[MASKED]",
+            "Cookie: a=http://h/cb?code=1;SECRETX b=2": "Cookie: a=[MASKED] b=[MASKED]",
+            "Cookie: a=1;b=SECRETX": "Cookie: a=[MASKED];b=[MASKED]",
+            "Set-Cookie: x, sid=SECRETX": "Set-Cookie: x, sid=[MASKED]",
+            "Set-Cookie: x; Path=/, sid=SECRETX": "Set-Cookie: x; Path=/, sid=[MASKED]",
+            "Set-Cookie: x, Path=/": "Set-Cookie: x, Path=/",
             # 5차 리뷰 R5-S2: ';'·'=' 앞뒤 공백, '\' 가 든 값, JSON 이스케이프된 따옴표 값, 같은 토큰의 따옴표 값, 접두 붙은 헤더, 빈 이름
             "Cookie: a=1 ; b=SECRET1": "Cookie: a=[MASKED] ; b=[MASKED]",
             "Cookie: sid=abc\\def; tok=SECRET2": "Cookie: sid=[MASKED]; tok=[MASKED]",
@@ -303,7 +313,11 @@ class RedactTest(unittest.TestCase):
                     ("Set-Cookie:a=", ""), ("set-cookie:a=-", ""), ("Set-Cookie:a=\\u000a", ""), ("Set-Cookie:a=", ";,"),
                     ('Set-Cookie: a="', ""), ('Set-Cookie:a="', ""),
                     # 2차 리뷰 R2-W1 의 값 안 'cookie:' 경로
-                    ("Cookie: a=x-cookie:", ""), ("Cookie: a=1;b=-cookie:", "")):
+                    ("Cookie: a=x-cookie:", ""), ("Cookie: a=1;b=-cookie:", ""),
+                    # 이슈 #36 R3-S1: 값에 박힌 헤더에서 다시 찾기 — 같은 긴 공백 꼬리 앞에서 끝나는 값이 반복돼도 선형 (전에 15.7배)
+                    (",-cookie:a=x", " "), ("cookie:a=x-", " "), ('cookie:a=x-cookie:b=\\"', ""), ("Cookie: a=b-cookie:", ";"),
+                    # 1차 S3: URL 값을 토큰 끝까지 — 같은 URL 단서·토큰 끝을 공유하는 값 반복
+                    ("Cookie: a=//h;cookie:", ""), ("cookie:a=?;", " "), ("Set-Cookie: x, ", ""), ("Set-Cookie: x,", " ")):
             # (패턴, 꼬리): 꼬리를 n 번 붙인다 — 헤더 여럿이 같은 긴 공백 앞에서 끝나는 입력 (7차 리뷰 R7-S1)
             pat, tail = pat if isinstance(pat, tuple) else (pat, None)
             def t1(n):
