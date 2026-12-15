@@ -31,6 +31,7 @@ PR에 달린 리뷰 코멘트를 분석하여 로컬 코드에 자동으로 반�
 | `--reviewer=username` | 특정 리뷰어의 코멘트만 반영 |
 | `--auto-commit` | 확인 없이 자동 커밋 (push는 여전히 확인) |
 | `--branch=name` | 변경 사항을 새 브랜치에 적용 |
+| `--unattended` | 무인 실행: 확인 없이 AGREE·PARTIAL 반영 → 자동 메시지 커밋 → push → 답글. 이전 기록이 있으면 증분 반영. 닫힌 PR·다른 사용자의 PR·브랜치 불일치·커밋 안 한 변경·fast-forward 불가·민감 파일·push 거부·`--branch` 동시 사용은 중단. [`/pipeline --unattended`](pipeline.md#무인-실행)가 넘기는 옵션이며, 없으면 모든 확인을 그대로 함 |
 | `--help` | `/apply-review` 도움말 표시 |
 
 ## 반영 프로세스

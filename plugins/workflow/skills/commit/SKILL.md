@@ -1,7 +1,7 @@
 ---
 name: commit
 description: 변경사항과 기존 커밋 컨벤션을 분석해 gitmoji·Conventional Commits 형식의 커밋을 생성합니다.
-argument-hint: "[-G|--no-gitmoji] [-g|--gitmoji] [-C|--no-coauthor] [-a|--all] [-e|--amend] [-S|--no-split] [-y|--yes] [-h|--help]"
+argument-hint: "[-G|--no-gitmoji] [-g|--gitmoji] [-C|--no-coauthor] [-a|--all] [-e|--amend] [-S|--no-split] [-y|--yes] [--unattended] [-h|--help]"
 allowed-tools: Bash, Read, Glob, Grep, AskUserQuestion
 ---
 
@@ -9,7 +9,7 @@ allowed-tools: Bash, Read, Glob, Grep, AskUserQuestion
 
 > **실행 환경** — 이 절차는 Claude Code와 Codex 모두에서 따른다. Claude Code가 아닌 환경(Codex 등)에서는:
 > - 인자: 본문에서 인자 자리가 `$`로 시작하는 자리표시자 그대로 보이면, 사용자가 이 skill을 부른 메시지에서 skill 이름 뒤의 내용을 인자로 쓴다.
-> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다.
+> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다. 단 `--unattended`가 있으면 묻지 않고 이 문서의 "무인 실행" 절에 정한 결정을 따른다.
 
 스테이징된(또는 사용자가 승인한) 변경을 분석하고, **이 레포의 기존 커밋 컨벤션**에 맞춰
 gitmoji + Conventional Commits 형식의 커밋 메시지를 생성·실행한다.
@@ -32,6 +32,7 @@ gitmoji + Conventional Commits 형식의 커밋 메시지를 생성·실행한�
 - `-e`, `--amend`: 새 커밋 대신 **직전 커밋을 수정**(amend).
 - `-S`, `--no-split`: 변경이 여러 성격이어도 커밋 분리를 제안하지 않고 단일 커밋으로 진행.
 - `-y`, `--yes`: 커밋 전 미리보기 확인을 생략하고 바로 커밋.
+- `--unattended`: **무인 실행.** 어떤 확인도 묻지 않고 아래 [무인 실행](#무인-실행---unattended) 표의 정해진 결정으로 진행한다. `/pipeline --unattended`처럼 사람이 답할 수 없는 실행이 넘기는 옵션이다. **이 옵션이 없으면 모든 확인 지점에서 지금처럼 묻는다.**
 - `-h`, `--help`: 아래 **Help Mode**의 도움말을 출력하고 종료(아무것도 커밋하지 않음).
 
 짧은 별칭은 묶어 쓸 수 있다(예: `-ay` = `--all --yes`, `-Gy` = `--no-gitmoji --yes`).
@@ -64,6 +65,8 @@ Commits 형식의 커밋을 생성합니다. push는 절대 자동 실행하지 
   -e, --amend         새 커밋 대신 직전 커밋 수정 (푸시됐으면 경고)
   -S, --no-split      변경이 섞여 있어도 분리 제안 없이 단일 커밋
   -y, --yes           커밋 전 미리보기 확인 생략 (민감 파일 경고는 유지)
+      --unattended    무인 실행: 묻지 않고 정해진 결정으로 진행, 위험하면 중단
+                      (/pipeline --unattended가 넘김. 없으면 모든 확인을 그대로 함)
   -h, --help          이 도움말을 표시합니다
 
 -- gitmoji 우선순위 --
@@ -251,6 +254,23 @@ EOF
 - Co-Authored-By: 포함 | 제외
 - 다음 단계: git push (자동 실행하지 않음)
 ```
+
+## 무인 실행 (`--unattended`)
+
+`--unattended`가 있으면 **AskUserQuestion을 부르지 않는다.** 확인 지점마다 아래 결정을 쓴다. "중단"은 커밋하지 않고 멈춘 뒤, 어느 지점에서 왜 멈췄는지와 사람이 확인할 것을 보고하는 것이다 — 기본값을 골라 넘어가지 않는다.
+
+| 확인 지점 | 무인 실행의 결정 |
+|---|---|
+| 1. 스테이징된 변경 없음 | `--all`이면 `git add -A`, 아니면 **중단** (임의로 전체를 스테이징하지 않음) |
+| 1. 보호 브랜치 | **중단** |
+| 3. gitmoji CLI 미설치 | 설치하지 않는다. CLI는 참고용이므로 3단계의 매핑 표로 이모지를 직접 넣는다 |
+| 4. 커밋 분리 | 분리가 적절하면 **제안대로 분리**해 그룹마다 커밋 (`--no-split`이면 단일) |
+| 6. 미리보기 확인 | 생략 (`--yes`와 같음) |
+| 7. 이미 push된 커밋의 amend | **중단** |
+| 안전 규칙: 민감 파일·시크릿 | **중단** (`--yes`와 달리 경고 후 진행하지 않음) |
+| 7. pre-commit hook 실패 | 중단 (원래 동작) |
+
+끝의 보고(8단계)에 `무인 실행: 완료 | 중단(<지점>: <사유>)` 한 줄을 붙인다.
 
 ## 안전 규칙
 

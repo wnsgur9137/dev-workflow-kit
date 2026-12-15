@@ -18,6 +18,8 @@ Example: /apply-review 32
   --reviewer=username  특정 리뷰어의 코멘트만 반영
   --auto-commit        확인 없이 자동 커밋 (push는 여전히 확인)
   --branch=name        변경 사항을 새 브랜치에 적용
+  --unattended         무인 실행: 확인 없이 AGREE·PARTIAL 반영 → 커밋 → push → 답글 (위험한 지점은 중단)
+                       /pipeline --unattended가 넘기는 옵션. 없으면 모든 확인을 그대로 합니다
   --help               이 도움말을 표시합니다
 
 -- Process --

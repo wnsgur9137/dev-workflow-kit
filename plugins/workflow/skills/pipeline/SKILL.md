@@ -1,7 +1,7 @@
 ---
 name: pipeline
 description: 작업 파악부터 병합까지 14단계 파이프라인을 수행합니다 (이슈 선택 → 설계 확인 → 기획서·디자인 → 개발 → commit → Draft PR → 리뷰 → 반영 → Ready·CI → 병합). --no-issue로 이슈 없이 구현~병합만 할 수 있습니다.
-argument-hint: "[이슈번호 | --no-issue \"작업 설명\"] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [-h|--help]"
+argument-hint: "[이슈번호 | --no-issue \"작업 설명\"] [--from=N] [--stop-at=N] [--merge=critical|auto|confirm] [--type=<라벨>] [--area=<라벨>] [--base=<branch>] [--branch=<name>] [--no-cleanup] [--post] [--no-codex] [--unattended] [-h|--help]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill, WebFetch
 ---
 
@@ -10,7 +10,7 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill
 > **실행 환경** — 이 절차는 Claude Code와 Codex 모두에서 따른다. Claude Code가 아닌 환경(Codex 등)에서는:
 > - 인자: 본문에서 인자 자리가 `$`로 시작하는 자리표시자 그대로 보이면, 사용자가 이 skill을 부른 메시지에서 skill 이름 뒤의 내용을 인자로 쓴다.
 > - 경로: `$`로 시작하는 플러그인 루트 변수가 그대로 보이면, 이 `SKILL.md`가 있는 폴더의 두 단계 위(`../..`)를 플러그인 루트로 쓴다.
-> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다.
+> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다. 단 `--unattended`가 있으면 묻지 않고 이 문서의 "무인 실행" 절에 정한 결정을 따른다.
 > - 백그라운드 실행(`run_in_background`)이 없으면 명령 실행 도구의 시간 제한을 늘려 끝날 때까지 기다린다. 서브에이전트(`Task`)가 없으면 직접 수행한다.
 > - GitHub·`git fetch`/`push`는 네트워크가 필요하다. sandbox 때문에 실패하면 권한 상승 승인을 요청한다.
 
@@ -46,6 +46,7 @@ GitHub 작업은 `gh` CLI로 한다(`gh auth status`로 인증 확인). `gh`를 
 - `--no-cleanup`: 병합 후 브랜치 삭제 생략
 - `--post`: 병합 후 진행 문서 갱신·실기기 체크리스트 출력까지 수행
 - `--no-codex`: 11단계 `/pr-review`의 Codex 교차 리뷰를 끈다 (그대로 전달)
+- `--unattended`: **무인 실행.** 사용자에게 묻지 않고, 아래 [무인 실행](#d-무인-실행---unattended) 절의 결정으로 진행하거나 멈춘다. 9~12단계의 `/commit`·`/create-pr`·`/pr-review`·`/apply-review`에도 `--unattended`를 넘긴다. 서브에이전트·`codex exec`처럼 사람이 답할 수 없는 곳에서 돌릴 때 쓴다. **없으면 모든 확인 지점에서 지금처럼 묻는다**
 - `-h`, `--help`: 도움말 출력 후 종료
 
 인자 없이 호출하면 실물 상태를 판정해 **다음에 해야 할 단계부터** 이어서 진행한다.
@@ -63,6 +64,7 @@ Example: /pipeline
          /pipeline 12
          /pipeline --from=11 --merge=confirm
          /pipeline --no-issue "README 오타 수정" --stop-at=13
+         /pipeline 12 --from=8 --stop-at=12 --unattended --branch=feat/12-login
 
 -- 단계 --
   0 저장소·규약 확인
@@ -85,6 +87,8 @@ Example: /pipeline
   --no-cleanup   병합 후 브랜치 삭제 생략
   --post         병합 후 진행 문서 갱신·실기기 체크리스트
   --no-codex     11단계의 Codex 교차 리뷰 끄기 (기본: 실행, 사용 불가면 생략)
+  --unattended   무인 실행: 묻지 않고 정해진 결정으로 진행, 판단이 필요하면 중단
+                 (commit·create-pr·pr-review·apply-review에도 전달. 서브에이전트 실행용)
   -h, --help     이 도움말
 
 -- 정지 조건 --
@@ -126,6 +130,36 @@ CI가 Draft를 건너뛰는 설정이면, Ready 전환 후의 모든 push가 CI�
 ### C. 게이트를 통과해야 다음으로 간다
 
 커밋 전·반영 후에 **CI와 동일한 검증을 로컬에서** 돌린다. 실패하면 그 자리에서 멈춘다.
+
+### D. 무인 실행 (`--unattended`)
+
+서브에이전트로 돌리거나(서브에이전트는 `AskUserQuestion`을 쓸 수 없다) `codex exec`처럼 사람이 답할 수 없는 실행을 위한 모드다. **`--unattended`가 없으면 아래 지점에서 모두 묻는다.** 있으면 `AskUserQuestion`을 부르지 않고 지점마다 다음 결정을 쓴다. **"중단"은 기본값을 골라 넘어가는 대신 그 단계에서 멈추고, 최종 보고에 지점·사유·사람이 정할 것·재개 방법을 적는 것이다.**
+
+사람이 정해야 할 것(이슈·라벨·기획서·디자인)은 **실행 전에** 정해 인자로 넘기거나 끝내 둔다. 무인 실행은 그 결정을 대신 내리지 않는다. 브랜치 이름은 `--branch`로 넘기고, 없으면 3단계 규칙대로 정해 쓴다.
+
+**여러 이슈를 동시에 돌릴 때는 이슈마다 별도 git worktree에서 실행한다**(예: `git worktree add -b <branch> <경로> origin/<base>` 뒤 그 폴더에서, 또는 서브에이전트의 worktree 격리). 같은 체크아웃에서 동시에 돌리면 브랜치 전환·스테이징·커밋이 서로 섞인다.
+
+| 지점 | 무인 실행의 결정 |
+|---|---|
+| 0: 워킹트리가 dirty한데 `--from` ≥ 9 | **중단** |
+| 0: 규약 문서가 여럿 | **중단** |
+| 0: 게이트를 정할 수 없음 | 게이트 없이 진행하고 PR 본문에 명시하되, **14단계에서는 병합하지 않고 중단** (검증 없이 사람 확인도 없이 병합하지 않음) |
+| 1~3: 이어받을 작업·진행할 이슈 고르기 | 이슈 번호 인자(또는 `--no-issue`)가 있으면 그 이슈로 진행하고 이어받기 질문은 하지 않는다. 없으면 **중단** |
+| 3: type·area 라벨 부여 | `--type`·`--area` 또는 이슈에 이미 있는 라벨을 쓴다. 없으면 **중단** (추론한 라벨을 붙이지 않음) |
+| 3: 브랜치 이름 확인 | `--branch`면 그대로. 그 밖(규약 규칙·병합 이력·기본 규칙)으로 정했으면 확인 없이 쓰고 보고에 적음 |
+| 5: 설계와 어긋남 | **중단** (원래 동작) |
+| 6: 기획서 | 실행 대상인데 기획서가 아직 base에 없으면 **중단** (기획서는 사람이 확인한다) |
+| 7: 디자인 | 실행 대상이면 **중단**. 기획서·디자인을 이미 마친 이슈는 `--from=8`로 시작한다 |
+| 9: `/commit` | 8단계에서 바꾼 파일을 **경로를 지정해** 스테이징한 뒤(`git add -A`·`--all` 금지) `--unattended`를 넘긴다 |
+| 10: `/create-pr` | `--unattended`를 넘긴다 — 확인 없이 push하고 Draft PR 생성 |
+| 11: `/pr-review` | `--unattended`를 넘긴다 — 확인 없이 게시, 승인은 하지 않음 |
+| 12: `/apply-review` | 아래 12단계의 무인 순서대로: 반영(Step 8까지) → 게이트 → 커밋·push → 답글 |
+| 13: PR이 늘린 경고를 그대로 둘지 | 8단계로 돌아가 고친다. 고칠 수 없으면 **중단** |
+| 14: 병합 확인 | `--merge=auto`면 그대로 병합. `critical`(기본)은 확인이 필요한 조건이면 **병합하지 않고 중단**, `confirm`이면 항상 **중단**. 규약의 병합 정책이 확인을 요구해도 **중단** |
+
+- 하위 skill이 중단을 보고하면 pipeline도 그 단계에서 중단하고 하위 skill의 사유를 그대로 옮긴다.
+- 무인 실행은 **게이트·검증 기준을 낮추지 않는다.** 정지 조건(Help Mode의 목록)은 그대로다.
+- 병합까지 맡기지 않으려면 `--stop-at=13`(또는 리뷰 반영까지만 `--stop-at=12`)과 함께 쓴다. 여러 이슈를 병렬로 돌리는 오케스트레이터는 병합을 직접 차례로 하므로 `--stop-at=12`를 쓴다.
 
 ---
 
@@ -332,7 +366,7 @@ git add <기획서 경로>
 
 ## 9단계: /commit
 
-`${CLAUDE_PLUGIN_ROOT}/skills/commit/SKILL.md`의 절차를 따른다. 재구현하지 마라.
+`${CLAUDE_PLUGIN_ROOT}/skills/commit/SKILL.md`의 절차를 따른다. 재구현하지 마라. `--unattended`면 `/commit`에도 `--unattended`를 넘긴다.
 
 - **관심사·계층별로 커밋을 나눈다.** 도메인/데이터/화면/테스트/문서를 한 덩어리로 묶지 않는다.
 - **순수 파일 이동은 독립 커밋**으로 둔다. `git mv`만 하고 내용을 고치지 않는다.
@@ -342,7 +376,7 @@ git add <기획서 경로>
 
 ## 10단계: Draft PR
 
-`${CLAUDE_PLUGIN_ROOT}/skills/create-pr/SKILL.md`의 절차를 따르되, **PR은 항상 Draft로 생성한다**(`gh pr create --draft`, `--open` 금지). Ready 전환은 13단계의 일이다(원칙 A).
+`${CLAUDE_PLUGIN_ROOT}/skills/create-pr/SKILL.md`의 절차를 따르되, **PR은 항상 Draft로 생성한다**(`gh pr create --draft`, `--open` 금지). Ready 전환은 13단계의 일이다(원칙 A). `--unattended`면 `/create-pr`에도 `--unattended`를 넘긴다.
 
 본문에 다음을 반드시 포함한다.
 
@@ -364,7 +398,7 @@ git add <기획서 경로>
 
 ## 11단계: /pr-review
 
-`${CLAUDE_PLUGIN_ROOT}/skills/pr-review/SKILL.md`의 절차를 따른다. 대상은 10단계에서 만든 PR의 **URL**이다(번호만 넘기면 fork 구성에서 pr-review가 저장소를 다시 묻고, 0단계에서 정한 저장소와 어긋날 수 있다). `--no-codex`가 있으면 그대로 넘긴다. **`--no-suggest`를 늘 넘긴다** — 후순위 개선 제안(pr-review Step 7.4)은 다른 사람의 PR을 리뷰할 때 쓰는 기능이고, 자기 PR 자동 리뷰에 붙이면 12단계에서 건마다 미반영 사유를 남겨야 해 흐름만 무거워진다.
+`${CLAUDE_PLUGIN_ROOT}/skills/pr-review/SKILL.md`의 절차를 따른다. 대상은 10단계에서 만든 PR의 **URL**이다(번호만 넘기면 fork 구성에서 pr-review가 저장소를 다시 묻고, 0단계에서 정한 저장소와 어긋날 수 있다). `--no-codex`가 있으면 그대로 넘긴다. `--unattended`면 그것도 넘긴다(확인 없이 게시). **`--no-suggest`를 늘 넘긴다** — 후순위 개선 제안(pr-review Step 7.4)은 다른 사람의 PR을 리뷰할 때 쓰는 기능이고, 자기 PR 자동 리뷰에 붙이면 12단계에서 건마다 미반영 사유를 남겨야 해 흐름만 무거워진다.
 
 - **Codex 교차 리뷰가 함께 돈다**(pr-review Step 6·8). Claude 리뷰를 대신하지 않고 더해진다. 사용량 제한·미설치·미로그인·오류면 Codex만 생략하고 진행한다 — **Codex 생략은 정지 조건이 아니다.** 이 파이프라인 자체가 Codex에서 실행되는 경우에도 교차 리뷰는 생략된다(`실행 환경이 Codex`, pr-review가 처리) — 이것도 정지 조건이 아니다.
 - 이 파이프라인에서는 **작성자와 리뷰어가 동일**하다. 리뷰 결과와 PR 코멘트에 그 사실을 명시한다. 구조적 사각이 남는다는 점을 숨기지 마라. Codex 리뷰가 실행됐으면 사각이 줄지만, 채택 판단은 여전히 작성자(Claude)가 한다는 점도 함께 적는다. Codex를 생략했으면 그 사유를 적는다.
@@ -377,6 +411,12 @@ git add <기획서 경로>
 ## 12단계: /apply-review
 
 `${CLAUDE_PLUGIN_ROOT}/skills/apply-review/SKILL.md`의 절차를 따른다.
+
+`--unattended`면 **게이트를 커밋·push·답글보다 먼저** 통과시키기 위해 다음 순서로 한다(원칙 C).
+1. apply-review 절차를 **Step 8(검증)까지** 그 skill의 무인 실행 결정으로 따른다. Step 9(커밋·push)와 Step 10(답글)은 아직 하지 않는다.
+2. 게이트를 돌린다(8단계와 같은 검증 명령). 실패하면 고치고 다시 돌린다. 20회를 넘으면 **커밋·push·답글 없이 중단**한다. 이때 보고에 "워킹트리에 남은 반영 변경을 정리(고쳐서 커밋하거나 되돌림)한 뒤 재개"를 적는다 — 그대로 `--from=12 --unattended`로 재개하면 dirty 검사에 걸린다.
+3. 반영과 게이트 수정으로 바뀐 파일을 경로를 지정해 스테이징하고 `/commit --unattended --no-split`으로 **커밋 하나**로 만든 뒤 push한다(거부되면 중단, force push 금지).
+4. apply-review Step 10(답글, 무인 결정: 확인 없이 게시)과 Step 11(기록)을 이어서 한다. **3에서 push한 커밋을 apply-review Step 9의 커밋·push로 본다**(apply-review의 "Step 9에서 커밋하지 않았다면" 조건에 걸리지 않는다). 답글의 커밋은 이 커밋이다.
 
 - CRITICAL·WARNING은 반영한다. SUGGESTION은 판단하되 **미반영 사유를 남긴다**. 출처(Claude·Codex)와 관계없이 같은 기준이다.
 - 11단계 코멘트는 작성자 본인 계정으로 달리지만, `dwk:reviewer` 표식이 있어 `/apply-review`가 반영 대상에 넣는다.
@@ -451,6 +491,7 @@ gh pr ready <N> -R <owner>/<repo>
 - PR        : #NN <URL> (병합됨 | Ready | Draft)
 - 병합      : <sha> | 미수행(사유)
 - 정리      : 브랜치 삭제 완료 | 생략
+- 무인 실행 : 아님 | 완료 | 중단(<단계>: <사유>) → 사람이 정할 것: <내용> · 재개: /pipeline <이슈> --from=<N> [--unattended]
 
 미완 사항
 - <실기기 검증 등 사람이 해야 할 일>

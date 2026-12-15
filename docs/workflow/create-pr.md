@@ -12,7 +12,7 @@ tags: [workflow, command]
 ## 사용법
 
 ```
-/create-pr [--open] [base=<branch>]
+/create-pr [--open] [base=<branch>] [--unattended]
 ```
 
 ## 예시
@@ -30,6 +30,7 @@ tags: [workflow, command]
 |------|------|
 | `--open` (또는 `open`) | Draft 대신 Open 상태로 PR 생성 |
 | `base=<branch>` | base 브랜치를 강제로 지정 (예: `base=main`) |
+| `--unattended` | 무인 실행: 확인 없이 push하고 PR 생성, 연결 이슈가 없으면 이슈 없이 진행. 커밋 안 한 변경·민감 파일(push 전에 검사)은 중단. [`/pipeline --unattended`](pipeline.md#무인-실행)가 넘기는 옵션이며, 없으면 모든 확인을 그대로 함 |
 | (인자 없음) | Draft 모드 + 자동 base 추론 |
 
 ## 실행 절차
