@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-15
+
+### 추가
+- `pipeline`: `--unattended`(무인 실행). 사용자에게 묻지 않고 정해진 결정으로 진행하며, 사람이 정할 일(이슈·라벨·기획서·디자인·병합 확인)이 나오면 그 단계에서 멈춰 무엇을 정해야 하는지와 재개 명령을 보고합니다. 9~12단계의 `commit`·`create-pr`·`pr-review`·`apply-review`에도 `--unattended`를 넘깁니다. 12단계는 반영 뒤 **게이트를 먼저 통과**시킨 다음 커밋·push·답글을 합니다. 게이트를 정할 수 없었으면 병합하지 않습니다. 서브에이전트(사용자에게 물을 수 없음)나 `codex exec`에서 이슈 하나를 돌리기 위한 것으로, 여러 이슈를 병렬로 돌릴 때의 일꾼 역할을 합니다.
+- `commit`·`create-pr`·`pr-review`·`apply-review`: `--unattended`. 확인 지점마다 정해진 결정을 쓰고(커밋 분리는 제안대로, PR은 확인 없이 push 후 생성, 리뷰는 게시 후보를 그대로 게시하되 승인은 하지 않음, 반영은 AGREE·PARTIAL → 커밋 → push → 답글), 보호 브랜치·민감 파일·닫힌 PR·브랜치 불일치·게시 직전 head 변경처럼 위험한 지점에서는 멈춥니다. **옵션 없이 단독으로 부르면 지금처럼 모든 확인을 합니다.**
+
 ## [3.1.0] - 2026-12-03
 
 ### 변경
@@ -108,7 +114,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.1.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.2.0...HEAD
+[3.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.2.0
 [3.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.1.0
 [3.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.0.0
 [2.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v2.2.0
