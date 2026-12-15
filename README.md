@@ -95,7 +95,7 @@ security는 처음 한 번 도구 이미지·규칙을 받아야 합니다(`upda
 
 - 검증한 버전: Claude Code 2.1, Codex CLI 0.171, `gh` 2.96 (2026-11 기준).
 - security는 아직 0.x라 마이너 버전에서도 동작이 바뀔 수 있습니다.
-- Codex에서 다른 점: 선택지를 번호 목록으로 묻고, `codex exec`처럼 대화할 수 없는 실행에서는 확인이 필요한 지점에서 멈춥니다. Codex는 플러그인의 `skills/`만 읽습니다. `gh`·`git push`·Docker는 sandbox 때문에 권한 승인을 요청하니, 승인 창에서 필요한 명령만 계속 허용하세요. 실행 주체가 Codex이면 `pr-review`의 Codex 교차 리뷰는 생략합니다.
+- Codex에서 다른 점: 선택지를 번호 목록으로 묻고, `codex exec`처럼 대화할 수 없는 실행에서는 확인이 필요한 지점에서 멈춥니다(`--unattended`를 주면 정해진 결정으로 진행하고, 위험한 지점에서만 멈춥니다). Codex는 플러그인의 `skills/`만 읽습니다. `gh`·`git push`·Docker는 sandbox 때문에 권한 승인을 요청하니, 승인 창에서 필요한 명령만 계속 허용하세요. 실행 주체가 Codex이면 `pr-review`의 Codex 교차 리뷰는 생략합니다.
 
 ## 명령
 

@@ -1,7 +1,7 @@
 ---
 name: apply-review
 description: PR 리뷰 코멘트를 코드에 반영하고, 리뷰 코멘트 스레드마다 반영 결과를 답글로 남깁니다.
-argument-hint: "<PR_NUMBER_OR_URL> [--reviewer=username] [--auto-commit] [--branch=name] [--help]"
+argument-hint: "<PR_NUMBER_OR_URL> [--reviewer=username] [--auto-commit] [--branch=name] [--unattended] [--help]"
 ---
 
 # Apply Review Command
@@ -9,7 +9,7 @@ argument-hint: "<PR_NUMBER_OR_URL> [--reviewer=username] [--auto-commit] [--bran
 > **실행 환경** — 이 절차는 Claude Code와 Codex 모두에서 따른다. Claude Code가 아닌 환경(Codex 등)에서는:
 > - 인자: 본문에서 인자 자리가 `$`로 시작하는 자리표시자 그대로 보이면, 사용자가 이 skill을 부른 메시지에서 skill 이름 뒤의 내용을 인자로 쓴다.
 > - 경로: `$`로 시작하는 플러그인 루트 변수가 그대로 보이면, 이 `SKILL.md`가 있는 폴더의 두 단계 위(`../..`)를 플러그인 루트로 쓴다.
-> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다.
+> - 사용자에게 묻기: `AskUserQuestion`이 없으면 같은 질문과 선택지를 번호 목록으로 보여 주고 답을 기다린다. 대화할 수 없는 실행(예: `codex exec`)이면 확인이 필요한 지점에서 멈추고 무엇을 확인해야 하는지 보고한다 — 임의로 기본값을 골라 진행하지 않는다. 단 `--unattended`가 있으면 묻지 않고 이 문서의 "무인 실행" 절에 정한 결정을 따른다.
 > - 백그라운드 실행(`run_in_background`)이 없으면 명령 실행 도구의 시간 제한을 늘려 끝날 때까지 기다린다. 서브에이전트(`Task`)가 없으면 직접 수행한다.
 > - GitHub·`git fetch`/`push`는 네트워크가 필요하다. sandbox 때문에 실패하면 권한 상승 승인을 요청한다.
 
@@ -50,7 +50,33 @@ Before starting, ALWAYS display the usage guide from `${CLAUDE_PLUGIN_ROOT}/temp
 - Step 9: 커밋, Push, PR 생성 여부
 - Step 10: 리뷰 코멘트 답글 작성 여부 (답글 초안 확인 포함)
 
-이 정책은 모든 옵션에 우선합니다. 사용자 선택 없이 다음 Step으로 진행하는 것은 허용되지 않습니다.
+이 정책은 모든 옵션에 우선합니다. 사용자 선택 없이 다음 Step으로 진행하는 것은 허용되지 않습니다. **예외는 `--unattended` 하나뿐입니다** — 그때는 아래 "무인 실행" 표의 결정을 씁니다.
+
+## 무인 실행 (`--unattended`)
+
+사람이 답할 수 없는 실행(`/pipeline --unattended`, 서브에이전트, `codex exec`)을 위한 옵션입니다. **이 옵션이 없으면 위 필수 선택 지점에서 모두 묻습니다.** 옵션이 있으면 `AskUserQuestion`을 부르지 않고 지점마다 다음 결정을 씁니다. "중단"은 그 지점에서 멈추고 지점·사유·사람이 확인할 것을 보고하는 것입니다(이미 고친 파일이 있으면 그 목록도).
+
+| 지점 | 무인 실행의 결정 |
+|---|---|
+| 시작: `--branch`를 함께 줌 | **중단** (무인 실행은 새 브랜치를 만들지 않음) |
+| 시작: 워킹트리에 커밋 안 한 변경 | **중단** (반영과 무관한 변경이 커밋에 섞이지 않게) |
+| Step 1.2: closed·merged PR | **중단** |
+| Step 1.2: 다른 사용자의 PR | **중단** (남의 브랜치에 커밋·push·답글하지 않음) |
+| Step 1.3: 브랜치 불일치 | **중단** (임의로 체크아웃하지 않음) |
+| Step 1.3: 체크아웃 전 커밋 안 한 변경 | **중단** (stash하지 않음) |
+| Step 1.4: 로컬이 원격보다 뒤처짐 | `git pull --ff-only`. 실패하면(갈라짐) **중단** |
+| Step 1.4: 로컬 HEAD 확인 | 위 처리 뒤 로컬 `HEAD`가 PR의 `head.sha`와 **정확히 같을 때만** 진행. push 안 한 로컬 커밋이 있으면 **중단** (Step 9.2 push가 검사하지 않은 기존 커밋까지 올리지 않게) |
+| Step 2.1: 이전 반영 기록 있음 | 증분 반영 (Recommended) |
+| Step 5: 반영할 코멘트 | **전체 진행**: AGREE·PARTIAL 반영, DISAGREE·SKIP 제외 (DISAGREE를 강제로 넣지 않음) |
+| Step 6: 브랜치 분리 | 현재 브랜치에서 계속 |
+| Step 9.1: 커밋 | Step 7에서 고친 파일만 **경로를 지정해** 스테이징하고 자동 메시지로 커밋 (`--auto-commit`과 같음). 스테이징한 파일에 민감 파일(`.env`·`*.key`·`*.pem`·`credentials*`·`id_rsa`)이나 diff에 시크릿이 보이면 **중단** |
+| Step 9.2: Push | Push. 거부되면 **중단** (force push 금지, 답글 게시하지 않음) |
+| Step 9.3: PR 생성 | 해당 없음 (새 브랜치를 만들지 않으므로) |
+| Step 10: 답글 작성·초안 확인 | 확인 없이 답글 게시 |
+
+- 판단 기준(Step 4)은 대화형 실행과 같습니다. 무인 실행이라고 AGREE 기준을 낮추지 않습니다. DISAGREE는 반영하지 않고 답글로 이유를 남깁니다.
+- 호출자(`/pipeline --unattended` 12단계)가 Step 8 뒤에 게이트를 돌리고 Step 9 대신 커밋·push했으면, **그 커밋을 Step 9의 커밋·push로 보고** Step 10·11을 진행합니다.
+- 끝에 `무인 실행: 완료(반영 a · 미반영 n · 커밋 <sha>) | 중단(<지점>: <사유>)` 한 줄을 출력합니다.
 
 ## Error Handling Policy
 

@@ -29,6 +29,8 @@ Example: /pr-review https://github.com/owner/repo/pull/123
   --approve          승인할 수 있는 판정이면 APPROVE로 미리 정함 (없으면 게시 확인 때 APPROVE·COMMENT 중 선택. 게시 여부는 항상 확인)
   --commits          커밋 분석(스쿼시·WIP 커밋 등)을 Summary에 추가
   --no-codex         Codex 교차 리뷰를 끄고 Claude 리뷰만 합니다
+  --unattended       무인 실행: 확인 없이 게시 후보를 게시 (승인은 하지 않음, 위험한 지점은 중단)
+                     /pipeline --unattended가 넘기는 옵션. 없으면 게시 전에 항상 확인합니다
   --help             이 도움말을 표시합니다
 
 -- Review Process --
