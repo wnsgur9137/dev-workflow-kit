@@ -68,6 +68,7 @@ tags: [workflow, command]
 | 게이트 실패, 수정 20회 초과 | 8, 12 |
 | 리뷰 CRITICAL 미해소 | 12 → 13 |
 | CI red | 13 |
+| PR이 늘린 CI 빌드 경고(base 대비) | 13 |
 | merge conflict | 14 |
 
 정지하면 **그 단계에서 멈추고** 원인과 `--from=N` 재개 방법을 알립니다.
@@ -102,10 +103,10 @@ CI가 Draft PR을 건너뛰는 설정이면, Ready 전환 후의 모든 push가 
 | 진행 작업 확정 | 이슈에 "진행 중" 라벨 + 이슈 번호가 든 작업 브랜치 |
 | 기획서 병합됨 | base에 기획서 파일 존재 |
 | 개발·커밋 완료 | 워킹트리 clean **그리고** `<base>..HEAD`에 커밋 존재 |
-| PR 생성됨 | `list_pull_requests(head: 현재 브랜치, state: open)` |
+| PR 생성됨 | `gh pr list --head <현재 브랜치> --state open` |
 | 리뷰 완료 / 반영 완료 | 그 PR에 자체 리뷰 코멘트 / 이후 `## 리뷰 반영 내역` 코멘트 존재 |
-| Ready 상태 | PR의 `draft` 필드 |
-| CI 결과 | `list_workflow_jobs(run_id)`의 `conclusion` |
+| Ready 상태 | PR의 `isDraft` 필드 (`gh pr view <N> --json isDraft`) |
+| CI 결과 | `gh run view <run-id> --json jobs`의 각 job `conclusion` (`gh pr checks <N>` 병행) |
 
 **인자와 실물이 어긋나면 실물을 신뢰합니다.** `--from=N`의 선행 조건이 없으면 중단하고 무엇이 빠졌는지 알립니다(예: `--from=11`인데 열린 PR이 없음 → "10단계가 먼저 필요하다").
 
