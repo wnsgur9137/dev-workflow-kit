@@ -546,7 +546,7 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
     targets = udids or [u for u, r in devs.items() if bool(r.get("foldable")) == bool(posture)]
     released = [u for u in targets if u not in devs and data["devices"].get(u, {}).get("restored")]
     if released:
-        raise DRError(f"이미 되돌린 기기입니다 — 다시 찍으려면 `state save {run} <UDID>`부터: {', '.join(released)}", 6)
+        raise DRError(f"이미 되돌린 기기입니다 — 다시 찍으려면 `state save {run} <UDID>` → `state prepare {run}`부터: {', '.join(released)}", 6)
     unknown = [u for u in targets if u not in devs]
     if unknown:
         raise DRError(f"이 실행이 쥔 기기가 아닙니다(먼저 state save): {', '.join(unknown)}", 2)
@@ -565,6 +565,10 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
         if posture and not devs[u].get("foldable"):
             raise DRError(f"접이식이 아닌 기기에는 자세가 없습니다: {devs[u]['name']}", 2)
         _own_device(run, u)
+    # 모드를 바꾸기 전에 "값을 바꿈" 표시를 남긴다(prepare 없이 찍어도 restore가 되돌리게)
+    for u in targets:
+        data["devices"][u]["prepared"] = True
+    save_state_file(run, data)
     name = f"{slug(screen)}-{slug(state)}"
     index = run / "shots" / "index.jsonl"
     write_lock = threading.Lock()

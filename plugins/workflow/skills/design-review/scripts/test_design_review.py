@@ -460,6 +460,22 @@ class StateTest(Base):
         dr.state_save(run, [DUO]); dr.state_restore(run)
         self.assertFalse(any(len(c) > 2 and c[2] == "boot" for c in self.sim.calls[n:]))
 
+    def test_shot_without_prepare_is_restored(self):
+        # prepare 없이 찍어도 바꾼 모드를 되돌린다 (r4 R4-1)
+        run = self.newrun()
+        dr.state_save(run, [PRO])
+        dr.shot(run, "S-1", "d", ["dark", "ax"], None, None, None, 1, 10)
+        self.assertEqual(dr.state_restore(run), [])
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "dark", "content_size": "extra-large"})
+        self.sim.ui[PRO] = {"appearance": "light", "content_size": "medium"}
+        # 되돌린 뒤 다시 쥐고 prepare 없이 찍은 경우
+        run2 = self.newrun()
+        dr.state_save(run2, [PRO]); dr.state_prepare(run2); dr.state_restore(run2)
+        dr.state_save(run2, [PRO])
+        dr.shot(run2, "S-1", "d", ["dark"], None, None, None, 1, 10)
+        dr.state_restore(run2)
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "light", "content_size": "medium"})
+
     def test_cleanup_keeps_unrestored_run(self):
         base = self.root / "state" / "octo-app"
         old = base / "20200101-0000"
