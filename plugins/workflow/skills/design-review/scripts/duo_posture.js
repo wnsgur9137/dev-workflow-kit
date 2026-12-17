@@ -30,11 +30,20 @@ function walk(e, d, test, skipLists, acc) {
   return null;
 }
 
+// 창 제목이 정확히 그 기기인지: 이름 그대로이거나, 이름 뒤가 구분 기호로 시작할 때(예: "iPhone Duo — iOS 27.2", "iPhone Duo (27.2)").
+// "iPhone Duo Max" 같은 다른 기기는 통과시키지 않는다.
+function titleIs(w, device) {
+  const t = w.name() || '';
+  if (t.indexOf(device) !== 0) return false;
+  const rest = t.slice(device.length);
+  return rest === '' || /^\s*[—–\-·|(:]/.test(rest);
+}
+
 function hubWindow(device) {
   const p = Application('System Events').processes.byName('DeviceHub');
   if (!p.exists()) throw new Error('Device Hub가 열려 있지 않습니다 (Xcode → Window → Devices and Simulators)');
   const w = p.windows[0];
-  if (w.name().indexOf(device) !== 0) {
+  if (!titleIs(w, device)) {
     const row = walk(w, 0, k => {
       try {
         return k.role() === 'AXRow' && k.entireContents().some(c => { try { return (c.value() || '') === device; } catch (x) { return false; } });
@@ -43,7 +52,7 @@ function hubWindow(device) {
     if (!row) throw new Error('Device Hub에서 기기를 찾지 못했습니다: ' + device);
     row.selected = true;
     delay(2);
-    if (w.name().indexOf(device) !== 0) throw new Error('Device Hub 창이 다른 기기입니다: ' + w.name());
+    if (!titleIs(w, device)) throw new Error('Device Hub 창이 다른 기기입니다: ' + w.name());
   }
   return w;
 }
@@ -61,9 +70,18 @@ function run(argv) {
   }
   if (action === 'press') {
     if (ALLOWED.indexOf(help) < 0) throw new Error('정하지 않은 버튼은 누르지 않습니다: ' + help);
-    const b = walk(w, 0, k => { try { return k.help() === help; } catch (x) { return false; } }, true, null);
-    if (!b) throw new Error('자세 버튼을 찾지 못했습니다: ' + help);
-    b.actions.byName('AXPress').perform();
+    // 같은 help의 다른 버튼(예: 상세 영역의 "Open")을 누르지 않게, 자세 버튼 넷이 함께 있는 막대 안의 버튼만 고른다
+    const acc = [];
+    walk(w, 0, k => { try { return k.role() === 'AXButton' && k.help() === help; } catch (x) { return false; } }, true, acc);
+    const inBar = acc.filter(b => {
+      try {
+        const sib = b.attributes.byName('AXParent').value().uiElements().map(e => { try { return e.help() || ''; } catch (x) { return ''; } });
+        return sib.indexOf('Closed') >= 0 && sib.indexOf('Open') >= 0;
+      } catch (x) { return false; }
+    });
+    if (inBar.length !== 1) throw new Error('자세 버튼을 하나로 정하지 못했습니다: ' + help + ' (' + inBar.length + '개)');
+    if (!titleIs(w, device)) throw new Error('누르기 직전 Device Hub 창이 바뀌었습니다: ' + w.name());
+    inBar[0].actions.byName('AXPress').perform();
     return 'ok';
   }
   throw new Error('모르는 동작: ' + action);

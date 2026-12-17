@@ -24,7 +24,9 @@ Duo 자세는 같은 폴더의 duo_posture.js(JXA)를 osascript로 부른다.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import datetime as dt
+import fcntl
 import html
 import json
 import os
@@ -35,6 +37,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -90,8 +93,8 @@ def now() -> dt.datetime:
 
 
 def slug(name: str) -> str:
-    s = SAFE_NAME.sub("-", name.strip()).strip("-")
-    return s or "device"
+    s = SAFE_NAME.sub("-", name.strip()).strip("-.")
+    return s or "_"
 
 
 def png_size(path: Path) -> tuple[int, int]:
@@ -173,7 +176,7 @@ def resolve(specs: list[str], devices: list[dict] | None = None) -> list[dict]:
             name, _, ver = spec.partition("@")
             hits = [d for d in devices if d["udid"].lower() == spec.lower()]
             if not hits:
-                hits = [d for d in devices if d["name"] == name and (not ver or d["runtime"] == ver)]
+                hits = [d for d in devices if d["name"] == name and (not ver or d["runtime"] == ver or d["runtime"].startswith(ver + "."))]
             if not hits:
                 raise DRError(f"기기를 찾지 못했습니다: {spec} (만들지 않습니다. Xcode → Devices and Simulators에서 추가)", 4)
             if len(hits) > 1:
@@ -210,7 +213,10 @@ def make_rundir(repo: str) -> Path:
 def cleanup(days: int | None = None) -> list[str]:
     """이름의 시각이 보관 기간을 넘은 실행 폴더를 지운다. 링크·이름 형식이 다른 것은 건드리지 않는다."""
     if days is None:
-        days = int(os.environ.get("DR_RETENTION_DAYS") or RETENTION_DAYS_DEFAULT)
+        try:
+            days = int(os.environ.get("DR_RETENTION_DAYS") or RETENTION_DAYS_DEFAULT)
+        except ValueError:
+            days = RETENTION_DAYS_DEFAULT  # 잘못된 값으로 실행 폴더 만들기까지 막지 않는다
     if days <= 0:
         return []
     root = state_root()
@@ -230,6 +236,12 @@ def cleanup(days: int | None = None) -> list[str]:
             except ValueError:
                 continue
             if t < limit:
+                try:
+                    st = json.loads((run / "device-state.json").read_text())
+                    if any(not r.get("restored") for r in st.get("devices", {}).values()):
+                        continue  # 기기를 되돌리지 않은 실행은 원래 값이 여기에만 있다 — 지우지 않는다
+                except (OSError, ValueError):
+                    pass
                 shutil.rmtree(run, ignore_errors=True)
                 removed.append(f"{repo_dir.name}/{run.name}")
     return removed
@@ -251,8 +263,29 @@ def lock_path(name: str) -> Path:
     return state_root() / "locks" / f"{slug(name)}.lock"
 
 
+@contextlib.contextmanager
+def _locks_mutex():
+    """잠금을 판정·만들기·지우기하는 짧은 구간을 프로세스끼리 줄 세운다(경쟁으로 남의 잠금을 지우지 않게)."""
+    d = state_root() / "locks"
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / ".mutex", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _owner_of(p: Path) -> str:
+    try:
+        return (p / "owner").read_text().strip()
+    except OSError:
+        return ""
+
+
 def _lock_held(owner: str, name: str) -> bool:
-    """잠금 주인이 아직 살아 있는지. 'pid:<n>'은 프로세스, 'run:<폴더>'는 그 실행이 기기를 되돌리기 전인지로 본다."""
+    """잠금 주인이 아직 살아 있는지. 'pid:<n>'은 프로세스, 'run:<폴더>'는 그 실행 폴더가 있고
+    그 기기를 아직 되돌리지 않았는지(기록을 쓰기 전이어도 잡힌 것으로 본다)."""
     kind, _, val = owner.partition(":")
     if kind == "pid":
         try:
@@ -260,41 +293,53 @@ def _lock_held(owner: str, name: str) -> bool:
         except ValueError:
             return False
     if kind == "run":
-        try:
-            rec = json.loads((Path(val) / "device-state.json").read_text())["devices"].get(name)
-        except (OSError, ValueError, KeyError):
+        run = Path(val)
+        if not run.is_dir():
             return False
-        return bool(rec) and not rec.get("restored")
+        try:
+            rec = json.loads((run / "device-state.json").read_text())["devices"].get(name)
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError, KeyError):
+            return True  # 읽는 도중(쓰는 중)일 수 있다 — 빼앗지 않는다
+        return not (rec and rec.get("restored"))
     return False
 
 
 def acquire_lock(name: str, run: Path | None = None) -> None:
-    """mkdir로 잠근다. 기기 잠금(run 지정)은 그 실행이 되돌릴 때까지, 그 밖은 이 프로세스가 살아 있는 동안 유효하다.
-    주인이 끝난 잠금은 풀고 다시 잡는다. 같은 실행이 다시 잡으면 그대로 둔다."""
+    """기기 잠금(run 지정)은 그 실행이 되돌릴 때까지, 그 밖은 이 프로세스가 살아 있는 동안 유효하다.
+    주인이 끝난 잠금은 풀고 다시 잡는다. 같은 주인이 다시 잡으면 그대로 둔다."""
     owner = f"run:{run}" if run else f"pid:{os.getpid()}"
     p = lock_path(name)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
-        try:
-            p.mkdir()
-            (p / "owner").write_text(owner + "\n")
-            return
-        except FileExistsError:
-            try:
-                cur = (p / "owner").read_text().strip()
-            except OSError:
-                cur = ""
+    with _locks_mutex():
+        if p.exists():
+            cur = _owner_of(p)
             if cur == owner:
                 return
             if cur and _lock_held(cur, name):
                 hint = f" — 그 실행이 끝났으면 `state restore {cur[4:]}`" if cur.startswith("run:") else ""
                 raise DRError(f"다른 실행이 쓰는 중입니다: {name} ({cur}){hint}", 6)
             shutil.rmtree(p, ignore_errors=True)
-    raise DRError(f"잠그지 못했습니다: {name}", 6)
+        p.mkdir()
+        (p / "owner").write_text(owner + "\n")
 
 
-def release_lock(name: str) -> None:
-    shutil.rmtree(lock_path(name), ignore_errors=True)
+def release_lock(name: str, run: Path | None = None) -> None:
+    """내가 잡은 잠금만 푼다."""
+    owner = f"run:{run}" if run else f"pid:{os.getpid()}"
+    p = lock_path(name)
+    with _locks_mutex():
+        if p.exists() and _owner_of(p) == owner:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def _own_device(run: Path, udid: str) -> None:
+    """이 실행이 그 기기를 아직 쥐고 있는지. 되돌린 뒤나 남의 잠금이면 기기를 건드리지 않는다."""
+    rec = load_state(run)["devices"].get(udid)
+    if not rec or rec.get("restored"):
+        raise DRError(f"이 실행이 쥔 기기가 아닙니다(되돌렸거나 저장 전): {udid} — 다시 `state save`", 6)
+    if _owner_of(lock_path(udid)) != f"run:{run}":
+        raise DRError(f"기기 잠금이 이 실행의 것이 아닙니다: {udid}", 6)
 
 
 # ---------------------------------------------------------------- 기기 상태
@@ -324,26 +369,38 @@ def _status_overrides(udid: str) -> str:
     return "\n".join(lines)
 
 
+def _device_dir(rec: dict, others: list[dict]) -> str:
+    """스크린샷 폴더 이름. 이름이 같은 기기가 이미 있으면 버전을, 그래도 겹치면 UDID 앞부분을 붙인다."""
+    used = {o.get("dir") for o in others}
+    cands = [] if any(o["name"] == rec["name"] for o in others) else [slug(rec["name"])]
+    cands += [slug(f"{rec['name']}@{rec['runtime']}"), slug(f"{rec['name']}-{rec['udid'][:8]}"), slug(rec["udid"])]
+    return next(c for c in cands if c not in used)
+
+
 def state_save(run: Path, udids: list[str]) -> dict:
-    data = load_state(run)
     devices = {d["udid"]: d for d in list_devices()}
+    for u in udids:
+        if u not in devices:
+            raise DRError(f"기기를 찾지 못했습니다: {u}", 4)
     locked = []
     try:
         for u in udids:
-            if u not in devices:
-                raise DRError(f"기기를 찾지 못했습니다: {u}", 4)
             acquire_lock(u, run)
             locked.append(u)
     except DRError:
         for u in locked:
-            release_lock(u)
+            release_lock(u, run)
         raise
+    data = load_state(run)
     for u in udids:
         if u in data["devices"]:
-            continue  # 이미 저장한 원래 값을 덮지 않는다
+            data["devices"][u].pop("restored", None)  # 같은 실행이 다시 쥔다 — 원래 값은 처음 저장한 것을 쓴다
+            save_state_file(run, data)
+            continue
         d = devices[u]
-        rec = {"name": d["name"], "runtime": d["runtime"], "was_booted": d["state"] == "Booted",
+        rec = {"name": d["name"], "udid": u, "runtime": d["runtime"], "was_booted": d["state"] == "Booted",
                "foldable": d["foldable"], "displays": d["displays"]}
+        rec["dir"] = _device_dir(rec, list(data["devices"].values()))
         if rec["was_booted"]:
             rec["appearance"] = simctl("ui", u, "appearance").stdout.strip()
             rec["content_size"] = simctl("ui", u, "content_size").stdout.strip()
@@ -356,29 +413,40 @@ def state_save(run: Path, udids: list[str]) -> dict:
 def state_prepare(run: Path) -> None:
     data = load_state(run)
     for u, rec in data["devices"].items():
+        if rec.get("restored"):
+            continue
+        _own_device(run, u)
         if not rec.get("was_booted"):
             simctl("boot", u, check=False)
             simctl("bootstatus", u, "-b", timeout=600)
-            # 꺼져 있던 기기는 켠 뒤의 값을 원래 값으로 둔다(끝나면 다시 끄므로 참고용)
+            # 꺼져 있던 기기도 화면 모드·글자 크기는 기기 설정이라 꺼도 남는다 — 켠 직후 값을 원래 값으로 저장한다
             rec.setdefault("appearance", simctl("ui", u, "appearance").stdout.strip())
             rec.setdefault("content_size", simctl("ui", u, "content_size").stdout.strip())
-            rec.setdefault("status_bar", "")
+            rec.setdefault("status_bar", _status_overrides(u))
+            save_state_file(run, data)
         if rec.get("status_bar"):
             rec["status_bar_warning"] = "원래 상태 막대 덮어쓰기가 있어 끝날 때 지우지 않습니다"
-        else:
+        elif not rec.get("status_bar_overridden"):
+            rec["status_bar_overridden"] = True  # 명령보다 먼저 저장해 중간에 실패해도 되돌리게 한다
+            save_state_file(run, data)
             simctl("status_bar", u, "override", "--time", "9:41", "--batteryState", "charged",
                    "--batteryLevel", "100", "--cellularBars", "4", "--wifiBars", "3")
-            rec["status_bar_overridden"] = True
+        save_state_file(run, data)
         simctl("ui", u, "appearance", "light")
         simctl("ui", u, "content_size", "large")
-        save_state_file(run, data)
 
 
 def state_restore(run: Path) -> list[str]:
-    """원래 값으로 되돌린다. 하나가 실패해도 나머지를 계속하고, 실패를 모아 돌려준다."""
+    """원래 값으로 되돌린다. 이미 되돌린 기기는 건너뛴다(그사이 다른 실행이 잡았을 수 있다).
+    하나가 실패해도 나머지를 계속하고, 실패한 기기는 잠금을 유지한 채 실패를 돌려준다."""
     data = load_state(run)
     problems = []
     for u, rec in data["devices"].items():
+        if rec.get("restored"):
+            continue
+        if _owner_of(lock_path(u)) not in ("", f"run:{run}"):
+            problems.append(f"{rec.get('name', u)}: 잠금이 다른 실행에 있어 건드리지 않음")
+            continue
         steps = []
         if rec.get("appearance"):
             steps.append(("ui", u, "appearance", rec["appearance"]))
@@ -387,13 +455,23 @@ def state_restore(run: Path) -> list[str]:
         if rec.get("status_bar_overridden"):
             steps.append(("status_bar", u, "clear"))
         if not rec.get("was_booted"):
-            steps = [("shutdown", u)]  # 꺼져 있던 기기는 끄기만 한다(끄면 값은 의미가 없다)
+            booted = any(d["udid"] == u and d["state"] == "Booted" for d in list_devices())
+            if not booted:
+                steps = []  # 이미 꺼졌으면 설정을 바꿀 수 없다(켜기 전 실패 등)
+            steps.append(("shutdown", u))  # 원래 꺼져 있던 기기만 끈다
+        failed = []
         for s in steps:
             cp = simctl(*s, check=False)
             if cp.returncode != 0 and not (s[0] == "shutdown" and "current state: Shutdown" in cp.stderr):
-                problems.append(f"{rec.get('name', u)}: {' '.join(s[:1] + s[2:])} 실패")
-        release_lock(u)
-        rec["restored"] = True
+                failed.append(" ".join(s[:1] + s[2:]))
+        if failed:
+            rec["restore_failed"] = failed
+            problems.append(f"{rec.get('name', u)}: {', '.join(failed)} 실패 — 잠금을 유지함, 다시 `state restore {run}`")
+        else:
+            rec.pop("restore_failed", None)
+            rec["restored"] = True
+            save_state_file(run, data)
+            release_lock(u, run)
     save_state_file(run, data)
     return problems
 
@@ -403,11 +481,14 @@ def state_restore(run: Path) -> list[str]:
 def _wait_ui(udid: str, settle_ms: int) -> None:
     mbm = os.environ.get("DR_MOBILEBUILDMCP") or shutil.which("mobilebuildmcp")
     if mbm and os.environ.get("DR_NO_WAIT_UI") != "1":
-        cp = run_cmd([mbm, "ui-automation", "wait-for-ui", "--simulator-id", udid, "--predicate", "settled",
-                      "--settled-duration-ms", str(settle_ms), "--timeout-ms", "8000", "--output", "json"],
-                     timeout=60, check=False)
-        if cp.returncode == 0:
-            return
+        try:
+            cp = run_cmd([mbm, "ui-automation", "wait-for-ui", "--simulator-id", udid, "--predicate", "settled",
+                          "--settled-duration-ms", str(settle_ms), "--timeout-ms", "8000", "--output", "json"],
+                         timeout=60, check=False)
+            if cp.returncode == 0:
+                return
+        except DRError:
+            pass  # 시간 초과 등은 정해진 시간 기다리기로 대신한다
     time.sleep(settle_ms / 1000)
 
 
@@ -420,62 +501,77 @@ def _apply_mode(udid: str, mode: str) -> None:
 def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] | None,
          display: str | None, posture: str | None, parallel: int, settle_ms: int) -> list[dict]:
     data = load_state(run)
-    devs = data["devices"]
+    devs = {u: r for u, r in data["devices"].items() if not r.get("restored")}
     # 접이식 기기는 화면이 둘이라 자세와 화면을 정해야 찍힌다: 자세가 없으면 일반 기기만, 있으면 접이식 기기만 기본 대상
     targets = udids or [u for u, r in devs.items() if bool(r.get("foldable")) == bool(posture)]
     unknown = [u for u in targets if u not in devs]
     if unknown:
-        raise DRError(f"상태를 저장하지 않은 기기입니다(먼저 state save): {', '.join(unknown)}", 2)
+        raise DRError(f"이 실행이 쥔 기기가 아닙니다(먼저 state save): {', '.join(unknown)}", 2)
     if not targets:
         raise DRError("찍을 기기가 없습니다(접이식 기기는 --posture로 찍습니다)", 2)
-    for u in targets:
-        if devs[u].get("foldable") and not (posture and display):
-            raise DRError(f"접이식 기기는 --posture와 --display를 함께 줍니다(duo set이 알려 준 화면): {devs[u]['name']}", 2)
-        if posture and not devs[u].get("foldable"):
-            raise DRError(f"접이식이 아닌 기기에는 자세가 없습니다: {devs[u]['name']}", 2)
     for m in modes:
         if m not in MODES:
             raise DRError(f"모르는 모드: {m} (light, dark, ax)", 2)
     if posture and posture not in POSTURES + ("current",):
         raise DRError(f"모르는 자세: {posture}", 2)
+    if not 1 <= parallel <= 6:
+        raise DRError("--parallel은 1~6입니다", 2)
+    for u in targets:
+        if devs[u].get("foldable") and not (posture and display):
+            raise DRError(f"접이식 기기는 --posture와 --display를 함께 줍니다(duo set이 알려 준 화면): {devs[u]['name']}", 2)
+        if posture and not devs[u].get("foldable"):
+            raise DRError(f"접이식이 아닌 기기에는 자세가 없습니다: {devs[u]['name']}", 2)
+        _own_device(run, u)
     name = f"{slug(screen)}-{slug(state)}"
+    index = run / "shots" / "index.jsonl"
+    write_lock = threading.Lock()
+
+    def record(item: dict) -> None:
+        with write_lock, open(index, "a") as f:
+            f.write(json.dumps(item, ensure_ascii=False) + "\n")
 
     def one(u: str) -> list[dict]:
-        rec = data["devices"][u]
-        folder = run / "shots" / slug(rec["name"])
+        rec = devs[u]
+        folder = run / "shots" / (rec.get("dir") or slug(rec["name"]))
         if posture:
             folder = folder / posture
         folder.mkdir(parents=True, exist_ok=True)
         results = []
         try:
             for m in modes:
-                _apply_mode(u, m)
-                _wait_ui(u, settle_ms)
                 out = folder / f"{name}.{m}.png"
-                args = ["io", u, "screenshot"]
-                if display and rec.get("foldable"):
-                    args.append(f"--display={display}")
-                cp = simctl(*args, str(out), timeout=30, check=False)
-                item = {"device": rec["name"], "udid": u, "posture": posture, "screen": screen,
-                        "state": state, "mode": m, "file": str(out.relative_to(run))}
-                if cp.returncode == 0 and out.exists():
-                    item["width"], item["height"] = png_size(out)
-                    item["ok"] = True
-                else:
+                item = {"device": rec["name"], "runtime": rec.get("runtime", ""), "udid": u, "posture": posture,
+                        "screen": screen, "state": state, "mode": m, "file": str(out.relative_to(run))}
+                try:
+                    _apply_mode(u, m)
+                    _wait_ui(u, settle_ms)
+                    out.unlink(missing_ok=True)  # 이전 사진이 남아 성공처럼 보이지 않게
+                    args = ["io", u, "screenshot"]
+                    if display and rec.get("foldable"):
+                        args.append(f"--display={display}")
+                    cp = simctl(*args, str(out), timeout=30, check=False)
+                    if cp.returncode == 0 and out.exists():
+                        item["width"], item["height"] = png_size(out)
+                        item["ok"] = True
+                    else:
+                        item["ok"] = False
+                        item["error"] = (cp.stderr or "screenshot 실패").strip()[:200]
+                except DRError as e:
                     item["ok"] = False
-                    item["error"] = (cp.stderr or "screenshot 실패").strip()[:200]
+                    item["error"] = str(e)[:200]
                 results.append(item)
+                record(item)
         finally:
-            _apply_mode(u, "light")  # 다음 화면 이동은 기본 모드에서
+            try:
+                _apply_mode(u, "light")  # 다음 화면 이동은 기본 모드에서
+            except DRError:
+                pass
         return results
 
     out: list[dict] = []
-    with cf.ThreadPoolExecutor(max_workers=max(1, parallel)) as ex:
+    with cf.ThreadPoolExecutor(max_workers=parallel) as ex:
         for res in ex.map(one, targets):
             out.extend(res)
-    with open(run / "shots" / "index.jsonl", "a") as f:
-        for item in out:
-            f.write(json.dumps(item, ensure_ascii=False) + "\n")
     return out
 
 
@@ -496,25 +592,36 @@ def _jxa(device_name: str, action: str, arg: str = "") -> subprocess.CompletedPr
     cp = run_cmd(cmd, timeout=60, check=False)
     if cp.returncode != 0:
         err = cp.stderr.strip()
-        if "-1719" in err or "-25211" in err or "assistive" in err.lower() or "손쉬운 사용" in err:
+        if re.search(r"\((-1719|-25211)\)", err) or "assistive" in err.lower() or "손쉬운 사용" in err:
             raise DRError("손쉬운 사용 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용)", 5)
-        if "-10810" in err or "-600" in err:
+        if re.search(r"\((-10810|-600)\)", err):
             raise DRError("GUI 로그인 세션에서 실행해야 합니다(System Events·Device Hub를 열 수 없음)", 5)
         raise DRError(f"Device Hub 조작 실패: {err[:300]}")
     return cp
 
 
+def _foldable_name(udid: str) -> str:
+    """Device Hub는 기기를 이름으로만 찾을 수 있다 — 이름이 같은 기기가 여럿이면 다른 기기를 누를 수 있어 거부한다."""
+    devs = list_devices()
+    me = next((d for d in devs if d["udid"] == udid), None)
+    if not me:
+        raise DRError(f"기기를 찾지 못했습니다: {udid}", 4)
+    if not me["foldable"]:
+        raise DRError(f"접이식 기기가 아닙니다: {me['name']}", 2)
+    if sum(1 for d in devs if d["name"] == me["name"]) > 1:
+        raise DRError(f"이름이 같은 기기가 여럿이라 Device Hub에서 구별할 수 없습니다: {me['name']} — 하나의 이름을 바꾸세요"
+                      " (Xcode → Devices and Simulators → 이름 바꾸기)", 3)
+    return me["name"]
+
+
 def duo_buttons(udid: str) -> list[str]:
-    name = _device_name(udid)
-    out = _jxa(name, "list").stdout
+    name = _foldable_name(udid)
+    acquire_lock("devicehub")  # 목록을 보려고 사이드바 행을 바꿀 수 있다 — 다른 실행의 누르기와 겹치지 않게
+    try:
+        out = _jxa(name, "list").stdout
+    finally:
+        release_lock("devicehub")
     return [ln.strip() for ln in out.splitlines() if ln.strip()]
-
-
-def _device_name(udid: str) -> str:
-    for d in list_devices():
-        if d["udid"] == udid:
-            return d["name"]
-    raise DRError(f"기기를 찾지 못했습니다: {udid}", 4)
 
 
 def _press(name: str, button: str) -> None:
@@ -525,13 +632,16 @@ def _press(name: str, button: str) -> None:
 
 
 def _inner_orientation(run: Path, udid: str) -> int:
-    """펼친 상태의 안쪽 화면이 가로면 0, 세로면 1. 버튼을 눌렀다는 사실 대신 찍은 이미지로 판정한다."""
-    tmp = run / "shots" / ".orientation.png"
-    cp = simctl("io", udid, "screenshot", "--display=primary-1", str(tmp), timeout=20, check=False)
-    if cp.returncode != 0 or not tmp.exists():
-        raise DRError("안쪽 화면을 찍지 못했습니다")
-    w, h = png_size(tmp)
-    tmp.unlink(missing_ok=True)
+    """펼친 상태의 안쪽 화면이 가로면 0, 세로면 1. 버튼을 눌렀다는 사실 대신 찍은 이미지로 판정한다.
+    좌·우(또는 위·아래) 어느 쪽으로 돌았는지는 크기로 알 수 없다."""
+    tmp = run / "shots" / f".orientation-{os.getpid()}.png"
+    try:
+        cp = simctl("io", udid, "screenshot", "--display=primary-1", str(tmp), timeout=20, check=False)
+        if cp.returncode != 0 or not tmp.exists():
+            raise DRError("안쪽 화면을 찍지 못했습니다")
+        w, h = png_size(tmp)
+    finally:
+        tmp.unlink(missing_ok=True)
     return 0 if w > h else 1
 
 
@@ -548,16 +658,10 @@ def duo_set(run: Path, udid: str, posture: str) -> str:
     """자세를 바꾸고 찍을 display 이름을 돌려준다. Device Hub 창은 하나라 전역 잠금을 건다."""
     if posture not in POSTURES:
         raise DRError(f"모르는 자세: {posture}", 2)
-    data = load_state(run)
-    rec = data["devices"].get(udid)
-    if not rec:
-        raise DRError("상태를 저장하지 않은 기기입니다(먼저 state save)", 2)
-    name = rec["name"]
+    _own_device(run, udid)
+    name = _foldable_name(udid)
     acquire_lock("devicehub")
     try:
-        if "posture_start" not in rec:
-            rec["posture_start"] = "open-landscape"  # 처음 자세는 알 수 없어 되돌릴 기준을 정해 둔다
-            save_state_file(run, data)
         _press(name, "Open")
         if posture == "closed":
             _rotate_to(run, udid, name, 0)
@@ -572,9 +676,9 @@ def duo_set(run: Path, udid: str, posture: str) -> str:
 
 
 def duo_restore(run: Path, udid: str) -> None:
-    data = load_state(run)
-    rec = data["devices"].get(udid, {})
-    name = rec.get("name") or _device_name(udid)
+    """처음 자세는 알 수 없으므로 "펼침 + 안쪽 가로"로 돌린다."""
+    _own_device(run, udid)
+    name = _foldable_name(udid)
     acquire_lock("devicehub")
     try:
         _press(name, "Open")
@@ -596,6 +700,10 @@ def report(run: Path) -> Path:
                 items.append(json.loads(line))
             except json.JSONDecodeError:
                 continue
+    latest: dict[str, dict] = {}
+    for it in items:
+        latest[it.get("file", "")] = it  # 다시 찍은 장은 마지막 기록만
+    items = list(latest.values())
     groups: dict[str, list[dict]] = {}
     for it in items:
         if it.get("ok"):
@@ -631,8 +739,10 @@ def _opts(args: list[str]) -> tuple[list[str], dict[str, str]]:
     pos, opts = [], {}
     for a in args:
         if a.startswith("--"):
-            k, _, v = a[2:].partition("=")
-            opts[k] = v if v else "1"
+            k, eq, v = a[2:].partition("=")
+            if eq and not v:
+                raise DRError(f"값이 비었습니다: {a}", 2)
+            opts[k] = v if eq else "1"
         else:
             pos.append(a)
     return pos, opts
@@ -650,8 +760,8 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 0
     cmd, rest = argv[0], argv[1:]
-    pos, opts = _opts(rest)
     try:
+        pos, opts = _opts(rest)
         if cmd == "devices":
             devs = list_devices()
             if "json" in opts:
@@ -738,6 +848,9 @@ def main(argv: list[str]) -> int:
     except DRError as e:
         print(f"오류: {e}", file=sys.stderr)
         return e.code
+    except (ValueError, TypeError) as e:
+        print(f"오류: 인자가 잘못됐습니다: {e}", file=sys.stderr)
+        return 2
     return 0
 
 

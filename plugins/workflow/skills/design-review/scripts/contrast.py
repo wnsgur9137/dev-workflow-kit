@@ -7,7 +7,8 @@
   contrast.py ... --json                         결과를 JSON으로
 
 색 형식: #RGB, #RRGGBB, #RRGGBBAA(알파는 배경 위에 합성), rgb(r,g,b), rgba(r,g,b,a), 0xRRGGBB.
-기준: 일반 글자 AA 4.5 · AAA 7, 큰 글자(18pt 이상, 굵게 14pt 이상)와 UI 요소 AA 3 · AAA 4.5.
+기준: 일반 글자 AA 4.5 · AAA 7, 큰 글자(18pt 이상, 굵게 14pt 이상) AA 3 · AAA 4.5.
+UI 요소·그래픽(WCAG 1.4.11)은 large=true로 계산해 AA 3만 본다(AAA 기준은 없다).
 종료 코드: 0 모두 AA 통과 · 1 AA 미달이 있음 · 2 입력 오류
 """
 from __future__ import annotations
@@ -90,12 +91,15 @@ def main(argv: list[str]) -> int:
                 pairs = json.load(f)
             if not isinstance(pairs, list):
                 raise ValueError("pairs 파일은 배열이어야 합니다")
-            results = [judge(p["fg"], p["bg"], bool(p.get("large")), str(p.get("name", ""))) for p in pairs]
+            for p in pairs:
+                if not isinstance(p, dict) or not isinstance(p.get("large", False), bool):
+                    raise ValueError(f"쌍 형식이 잘못됐습니다(large는 true/false): {p}")
+            results = [judge(p["fg"], p["bg"], p.get("large", False), str(p.get("name", ""))) for p in pairs]
         elif len(args) == 2:
             results = [judge(args[0], args[1])]
         else:
             raise ValueError("글자색과 배경색 두 개, 또는 --pairs=<파일>을 주세요")
-    except (ValueError, KeyError, OSError, json.JSONDecodeError) as e:
+    except (ValueError, KeyError, TypeError, OSError, json.JSONDecodeError) as e:
         print(f"오류: {e}", file=sys.stderr)
         return 2
     if as_json:
