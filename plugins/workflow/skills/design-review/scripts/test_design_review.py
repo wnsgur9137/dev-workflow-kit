@@ -377,6 +377,54 @@ class StateTest(Base):
         dr.state_restore(run)
         self.assertEqual(self.sim.status[PRO], "")  # (S3)
 
+    def test_save_failure_before_record_releases_lock(self):
+        # 기록 전에 실패하면 잠금을 풀어 다른 실행이 쓸 수 있다 (r2 R1)
+        ra, rb = self.newrun(), self.newrun()
+        orig = self.sim.simctl
+        self.sim.simctl = lambda cmd, a: self.sim.cp(cmd, rc=1) if a[:3] == ["ui", PRO, "appearance"] else orig(cmd, a)
+        with self.assertRaises(dr.DRError):
+            dr.state_save(ra, [PRO])
+        self.sim.simctl = orig
+        self.assertFalse(dr.lock_path(PRO).exists())
+        dr.state_save(rb, [PRO])
+
+    def test_restore_releases_orphan_lock(self):
+        # 강제 종료 등으로 기록 없이 남은 이 실행의 잠금은 restore가 푼다 (r2 R1)
+        ra, rb = self.newrun(), self.newrun()
+        dr.acquire_lock(PRO, ra)
+        self.assertEqual(dr.state_restore(ra), [])
+        dr.state_save(rb, [PRO])
+
+    def test_reprepare_overrides_status_bar_again(self):
+        # 되돌린 뒤 같은 폴더로 다시 준비해도 9:41로 고정한다 (r2 R2)
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run); dr.state_restore(run)
+        self.assertEqual(self.sim.status[PRO], "")
+        dr.state_save(run, [PRO]); dr.state_prepare(run)
+        self.assertIn("09:41", self.sim.status[PRO])
+
+    def test_device_shut_down_midway_is_booted_to_restore(self):
+        # 원래 꺼진 기기가 도중에 꺼져도 켜서 값을 되돌린 뒤 끈다 (r2 S-a)
+        run = self.newrun()
+        dr.state_save(run, [DUO]); dr.state_prepare(run)
+        self.sim.state[DUO] = "Shutdown"
+        self.assertEqual(dr.state_restore(run), [])
+        self.assertEqual(self.sim.ui[DUO], {"appearance": "dark", "content_size": "small"})
+        self.assertEqual(self.sim.state[DUO], "Shutdown")
+
+    def test_restore_before_prepare_does_not_boot(self):
+        run = self.newrun()
+        dr.state_save(run, [DUO])
+        dr.state_restore(run)
+        self.assertFalse(any(c[2:3] == ["boot"] for c in self.sim.calls if len(c) > 2))
+
+    def test_missing_lock_is_warning_not_failure(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run)
+        import shutil
+        shutil.rmtree(dr.lock_path(PRO))
+        self.assertEqual(dr.main(["state", "restore", str(run)]), 0)
+
     def test_cleanup_keeps_unrestored_run(self):
         base = self.root / "state" / "octo-app"
         old = base / "20200101-0000"
@@ -471,6 +519,18 @@ class ShotTest(Base):
         with self.assertRaises(dr.DRError):
             dr.shot(run, "S-1", "d", ["light"], [PRO], None, None, 1, 10)
         self.assertEqual(self.sim.ui[PRO]["appearance"], "dark")  # 되돌린 값을 바꾸지 않음 (S4)
+
+    def test_restored_device_shot_code(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_restore(run)
+        with self.assertRaises(dr.DRError) as e:
+            dr.shot(run, "S-1", "d", ["light"], [PRO], None, None, 1, 10)
+        self.assertEqual(e.exception.code, 6)  # (r2 S-b)
+
+    def test_device_dir_case_insensitive(self):
+        others = [{"name": "iPhone Test", "dir": "iPhone-Test", "runtime": "1.0", "udid": "X"}]
+        d = dr._device_dir({"name": "iphone test", "runtime": "2.0", "udid": "Y"}, others)
+        self.assertNotEqual(d.lower(), "iphone-test")
 
     def test_parallel_range(self):
         run = self.newrun()
