@@ -137,7 +137,7 @@ Example: /workflow:design-review
    1. 모든 기기에서 같은 이동을 한다(동시에 되는 방법이면 동시에).
    2. `S shot <RUN> --screen=<ID> --state=<상태> --modes=<모드> --parallel=<N>` — 접이식이 아닌 기기 전부를 모드별로 찍는다(이름이 같은 기기는 폴더 이름에 버전이 붙는다). 모드를 바꾼 뒤 화면이 멈출 때까지(`wait-for-ui settled`, 없으면 1초) 기다리고, 끝나면 라이트·기본 글자로 돌려 둔다.
    3. 실패한 장은 `S shot`이 "실패"로 알린다. 이동을 다시 하고 **실패한 기기만** `--devices=<UDID>`로 한 번 더 찍고, 그래도 실패면 `notes.md`에 적고 넘어간다.
-   4. 접근성 요소 목록: UI 자동화가 있으면 `ax` 모드가 아닌 기본 모드에서 `mobilebuildmcp ui-automation snapshot-ui --simulator-id <UDID> --output json`을 `<RUN>/ax/<기기>/<화면ID>-<상태>.json`에 저장한다.
+   4. 접근성 요소 목록: UI 자동화가 있으면 `ax` 모드가 아닌 기본 모드에서 `mobilebuildmcp ui-automation snapshot-ui --simulator-id <UDID> --output json`을 `<RUN>/ax/<기기>/<화면ID>-<상태>.json`에 저장한다(`<기기>`는 shots와 같은 폴더 이름 — `device-state.json`의 `dir`).
    5. 눈에 띄는 것은 `<RUN>/notes.md`에 짧게 적는다(진단 에이전트가 읽는다).
 4. **접이식 기기:** 자세 하나로 바꾸고 → 모든 화면을 찍고 → 다음 자세(바꾸는 횟수를 줄인다). 그동안 일반 기기는 계속 찍어도 된다.
    1. `S duo set <RUN> <UDID> <자세>` — 자세를 바꾸고, 찍을 화면 이름(아래 `<화면>`)(`primary` 바깥 · `primary-1` 안쪽)을 돌려준다. 방향은 찍은 이미지의 가로·세로로 확인한다(버튼을 눌렀다는 사실을 믿지 않는다). Device Hub 창은 하나라 전역 잠금을 건다.

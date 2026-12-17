@@ -74,6 +74,7 @@ skill은 도구를 설치하거나, 기기·런타임을 만들거나, 권한을
 <실행 폴더>/
   plan.md  notes.md  brief.md  device-state.json  contrast-pairs.json
   shots/<기기>[/<자세>]/<화면ID>-<상태>.<모드>.png   shots/index.jsonl
+                     (<기기>: 이름이 같은 기기가 있으면 <이름>-<버전>, device-state.json의 dir)
   ax/<기기>/<화면ID>-<상태>.json
   sheets/<화면ID>-<상태>.png
   lens-visual.md  lens-a11y.md  lens-code.md  findings.md  report.html
