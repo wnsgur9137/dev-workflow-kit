@@ -406,7 +406,11 @@ def state_save(run: Path, udids: list[str]) -> dict:
 def _save_records(run: Path, data: dict, udids: list[str], devices: dict) -> None:
     for u in udids:
         if u in data["devices"]:
-            data["devices"][u].pop("restored", None)  # 같은 실행이 다시 쥔다 — 원래 값은 처음 저장한 것을 쓴다
+            rec = data["devices"][u]
+            if rec.pop("restored", None):
+                # 되돌린 뒤라 기기는 원래 상태다 — 바꾼 표시를 지운다(prepare가 다시 정한다)
+                rec.pop("prepared", None)
+                rec.pop("status_bar_overridden", None)
             save_state_file(run, data)
             continue
         d = devices[u]
@@ -468,12 +472,11 @@ def state_restore(run: Path) -> list[str]:
         if owner == "":
             problems.append(f"경고: {rec.get('name', u)}: 잠금이 없어져 있었음(누가 지웠을 수 있음) — 되돌리기는 진행")
         steps = []
-        if not rec.get("was_booted") and u not in booted:
-            if rec.get("prepared") or rec.get("status_bar_overridden"):
-                steps += [("boot", u), ("bootstatus", u, "-b")]  # 도중에 꺼졌어도 바뀐 값은 남는다 — 켜서 되돌린다
-            else:
-                steps = []  # 값을 바꾸기 전에 끝났다 — 끄기만 하면 된다
-        changed = rec.get("prepared") or rec.get("was_booted") or rec.get("status_bar_overridden")
+        changed = rec.get("prepared") or rec.get("status_bar_overridden")
+        if changed and u not in booted:
+            # 도중에 꺼졌어도 바뀐 값은 기기 설정에 남는다 — 켜서 되돌린다(원래 켜져 있던 기기는 켠 채로 둔다).
+            # 값을 바꾸기 전에 끝났으면 켤 필요가 없다.
+            steps += [("boot", u), ("bootstatus", u, "-b")]
         if changed and rec.get("appearance"):
             steps.append(("ui", u, "appearance", rec["appearance"]))
         if changed and rec.get("content_size"):
@@ -484,9 +487,16 @@ def state_restore(run: Path) -> list[str]:
             steps.append(("shutdown", u))  # 원래 꺼져 있던 기기만 끈다
         failed = []
         for s_ in steps:
-            cp = simctl(*s_, check=False, timeout=600 if s_[0] == "bootstatus" else 120)
+            label = " ".join(s_[:1] + s_[2:])
+            try:
+                cp = simctl(*s_, check=False, timeout=600 if s_[0] == "bootstatus" else 120)
+            except DRError as e:  # 시간 초과 — 이 기기만 멈추고 다음 기기로
+                failed.append(f"{label} ({e})")
+                break
             if cp.returncode != 0 and not (s_[0] in ("shutdown", "boot") and "current state:" in cp.stderr):
-                failed.append(" ".join(s_[:1] + s_[2:]))
+                failed.append(label)
+                if s_[0] in ("boot", "bootstatus"):
+                    break  # 켜지 못했으면 나머지 단계도 실패한다
         if failed:
             rec["restore_failed"] = failed
             problems.append(f"{rec.get('name', u)}: {', '.join(failed)} 실패 — 잠금을 유지함, 다시 `state restore {run}`")

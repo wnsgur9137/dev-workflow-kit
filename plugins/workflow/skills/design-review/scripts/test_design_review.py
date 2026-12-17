@@ -425,6 +425,41 @@ class StateTest(Base):
         shutil.rmtree(dr.lock_path(PRO))
         self.assertEqual(dr.main(["state", "restore", str(run)]), 0)
 
+    def test_restore_timeout_on_one_device_continues_others(self):
+        # 한 기기의 시간 초과가 다른 기기 되돌리기를 막지 않는다 (r3 W-1)
+        run = self.newrun()
+        dr.state_save(run, [DUO, PRO]); dr.state_prepare(run)
+        self.sim.state[DUO] = "Shutdown"
+        orig = self.sim.simctl
+        def slow(cmd, a):
+            if a[0] == "bootstatus":
+                raise dr.DRError("시간 초과(600초)")
+            return orig(cmd, a)
+        self.sim.simctl = slow
+        problems = dr.state_restore(run)
+        st = dr.load_state(run)["devices"]
+        self.assertTrue(st[PRO].get("restored"))
+        self.assertIn("restore_failed", st[DUO])
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(dr.lock_path(DUO).exists())
+
+    def test_booted_device_shut_down_midway_is_rebooted(self):
+        # 원래 켜진 기기를 누가 껐어도 켜서 되돌리고 켠 채로 둔다 (r3 S-1)
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run)
+        self.sim.state[PRO] = "Shutdown"
+        self.assertEqual(dr.state_restore(run), [])
+        self.assertEqual(self.sim.state[PRO], "Booted")
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "dark", "content_size": "extra-large"})
+
+    def test_resave_without_prepare_does_not_boot(self):
+        # 되돌린 뒤 다시 쥐기만 하고 되돌리면 꺼진 기기를 켜지 않는다 (r3 S-2)
+        run = self.newrun()
+        dr.state_save(run, [DUO]); dr.state_prepare(run); dr.state_restore(run)
+        n = len(self.sim.calls)
+        dr.state_save(run, [DUO]); dr.state_restore(run)
+        self.assertFalse(any(len(c) > 2 and c[2] == "boot" for c in self.sim.calls[n:]))
+
     def test_cleanup_keeps_unrestored_run(self):
         base = self.root / "state" / "octo-app"
         old = base / "20200101-0000"

@@ -70,22 +70,25 @@ function run(argv) {
   }
   if (action === 'press') {
     if (ALLOWED.indexOf(help) < 0) throw new Error('정하지 않은 버튼은 누르지 않습니다: ' + help);
-    // 같은 help의 다른 버튼(예: 상세 영역의 "Open")을 누르지 않게, 조상 3단계 안에 자세 버튼(Closed·Open·Rotate Right)이
-    // 모두 있는 버튼만 고른다. 버튼마다 그룹으로 감싸져 있거나 회전 버튼이 따로 묶여 있어도 찾을 수 있게 한 단계씩 넓힌다.
+    // 같은 help의 다른 버튼(예: 상세 영역의 "Open")을 누르지 않게, 조상 3단계 안에서 자세 막대를 가진 버튼만 고른다.
+    // 버튼마다 그룹으로 감싸져 있어도 찾을 수 있게 한 단계씩 넓히고, 가장 가까운 단계의 후보가 하나일 때만 누른다.
     const acc = [];
     walk(w, 0, k => { try { return k.role() === 'AXButton' && k.help() === help; } catch (x) { return false; } }, true, acc);
-    function helpsUnder(e) {
+    // 조상 아래의 AXButton help만 센다. 자세 막대 = 그 조상 아래에 Closed·Open 버튼이 있고, 누를 help의 버튼이 정확히 하나
+    // (창 전체 같은 큰 조상은 같은 help 버튼이 여럿이라 걸러진다). Rotate Right는 자세에 따라 숨을 수 있어 요구하지 않는다.
+    function buttonHelps(e) {
       const hs = [];
-      walk(e, 0, k => { try { const h = k.help() || ''; if (h) hs.push(h); } catch (x) {} return false; }, false, null);
+      walk(e, 0, k => { try { if (k.role() === 'AXButton') { const h = k.help() || ''; if (h) hs.push(h); } } catch (x) {} return false; }, true, null);
       return hs;
     }
-    // 후보마다 자세 막대가 처음 나오는 조상 단계를 구하고, 가장 가까운 단계의 후보만 남긴다
     const levels = acc.map(b => {
       let e = b;
       for (let i = 1; i <= 3; i++) {
         try { e = e.attributes.byName('AXParent').value(); } catch (x) { return 0; }
-        const hs = helpsUnder(e);
-        if (['Closed', 'Open', 'Rotate Right'].every(h => hs.indexOf(h) >= 0)) return i;
+        const hs = buttonHelps(e);
+        if (hs.indexOf('Closed') >= 0 && hs.indexOf('Open') >= 0) {
+          return hs.filter(h => h === help).length === 1 ? i : 0;
+        }
       }
       return 0;
     });
