@@ -110,6 +110,7 @@ security는 처음 한 번 도구 이미지·규칙을 받아야 합니다(`upda
 | `pipeline [이슈번호]` | 작업 파악부터 병합까지 14단계 (`--no-issue`로 구현~병합만) | [pipeline](docs/workflow/pipeline.md) |
 | `orchestrate <설계서\|--parent=N>` | 여러 이슈를 병렬로: 이슈·의존·묶음 계획 → worktree마다 `pipeline` 무인 일꾼 → 묶음마다 확인 후 차례로 병합 | [orchestrate](docs/workflow/orchestrate.md) |
 | `auto-review [init\|status]` | 지정 저장소 PR을 이 기기에서 자동 리뷰: launchd가 몇 분마다 확인해 새 PR은 처음 한 번, PR 코멘트 `/auto-review`로 추가 리뷰 (`pr-review --unattended`) | [auto-review](docs/workflow/auto-review.md) |
+| `design-review` | 이 Mac의 iOS 시뮬레이터 여러 대(접이식 기기는 자세별)에서 라이트·다크·큰 글자로 화면을 찍고, 관점 셋(디자인·접근성·코드)으로 동시에 진단해 보고·결정·이슈까지 | [design-review](docs/workflow/design-review.md) |
 | `analyze-prd <PDF>` | PDF 기획서를 읽어 개발 설계서 초안(기능 분해·태스크·확인할 질문) 작성 | [analyze-prd](docs/workflow/analyze-prd.md) |
 | `status` | 이전 작업 파악: 메모리의 결정·남은 일과 git·GitHub 실제 상태를 맞대어 어긋남과 다음 할 일을 정리 (조회만) | [status](docs/workflow/status.md) |
 

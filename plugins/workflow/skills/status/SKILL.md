@@ -92,6 +92,7 @@ git remote -v
 | 자동 메모리 (Claude Code) | 컨텍스트에 메모리 색인(`MEMORY.md`)이 보이면 이 저장소·진행 상황과 관련된 항목 파일을 `Read`로 읽는다. 색인 한 줄만 보고 판단하지 않는다 — 색인 설명은 갱신이 늦기 쉽다. 진행 기록이 긴 파일은 **가장 최근 날짜의 항목과 "남은 일"·"대기" 문장**을 중심으로 뽑고, 오래된 경과는 요약하지 않는다 |
 | `CLAUDE.md`·`AGENTS.md` | 작업 규칙, 진행 문서·규약 문서 경로 |
 | 진행 문서 | 규약(예: `PIPELINE.md`)이나 위 파일이 가리키는 작업 계획·로드맵이 있으면 그 문서의 미완 항목 |
+| design-review 실행 폴더 | `~/.local/state/dev-workflow-kit/design-review/<저장소>/`(저장소 이름의 `/`는 `-`)를 `Glob`으로 보고, 있으면 가장 최근 폴더 하나만 `Read`한다: `device-state.json`에 `restored`가 없는 기기가 있으면 "정리 필요 — 기기를 되돌리지 않음(`design_review.py state restore <폴더>`)", `findings.md`는 있는데 요약 문서가 저장소에 없으면 "진행 중 — 검토 보고 뒤 결정 전". 폴더가 없으면 아무것도 적지 않는다 |
 
 여기서 다음을 뽑아 둔다. 각 항목에 출처(메모리 파일 이름·문서 경로)를 붙인다.
 
@@ -208,7 +209,7 @@ PR마다 `gh pr view <N> -R <owner>/<repo> --json reviews,comments,commits`로 `
 - **남은 일 분류**:
   - **사용자 대기**: 사용자의 결정·실측·승인이 있어야 진행되는 것
   - **바로 가능**: 지금 착수할 수 있는 것. 근거(이슈 번호·남은 항목)를 단다
-  - **정리 필요**: 병합된 브랜치·worktree, 처리됐을 수 있는 이슈, 태그 누락, 설치 버전 차이
+  - **정리 필요**: 병합된 브랜치·worktree, 처리됐을 수 있는 이슈, 태그 누락, 설치 버전 차이, 되돌리지 않은 design-review 기기
 - **다음 행동 추천**: 1~2개. 진행 중인 PR이 있으면 그것을 먼저(끝내지 않은 일이 우선이다). 실행할 명령까지 적는다 — 예: `/workflow:pipeline --from=12`, `/workflow:pipeline 36`, `/workflow:pr-review 59`.
   - `/workflow:pipeline --from=N`은 **현재 체크아웃된 브랜치**의 PR을 이어 간다. PR의 `headRefName`이 현재 브랜치와 다르면 앞에 전환 방법을 붙인다 — 그 브랜치가 다른 worktree에 있으면 "`cd <worktree 경로>` 후", 아니면 "`git switch <headRefName>` 후". 리뷰·반영 단계(11·12)는 브랜치와 관계없는 `/workflow:pr-review <N>`·`/workflow:apply-review <N>`을 함께 적는다.
 

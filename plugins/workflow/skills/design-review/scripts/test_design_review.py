@@ -1,0 +1,762 @@
+#!/usr/bin/env python3
+"""design_review.py·contrast.py 동작 테스트. simctl·osascript는 가짜로 바꿔 시뮬레이터·GUI 없이 돈다.
+
+실행: python3 -m unittest discover -s plugins/workflow/skills/design-review/scripts -v
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import plistlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contrast  # noqa: E402
+import design_review as dr  # noqa: E402
+
+PRO = "AAAA-PRO"
+DUO = "BBBB-DUO"
+OLD = "CCCC-OLD"
+
+
+def png_bytes(w: int, h: int) -> bytes:
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))  # noqa: E731
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IEND", b"")
+
+
+class FakeSim:
+    """simctl·osascript 호출을 받아 상태를 흉내 낸다."""
+
+    def __init__(self, root: Path):
+        self.calls: list[list[str]] = []
+        self.state = {PRO: "Booted", DUO: "Shutdown", OLD: "Shutdown", "DDDD-DUO2": "Shutdown"}
+        self.ui = {u: {"appearance": "light", "content_size": "large"} for u in self.state}
+        self.ui[PRO] = {"appearance": "dark", "content_size": "extra-large"}
+        self.ui[DUO] = {"appearance": "dark", "content_size": "small"}  # 꺼져 있어도 설정은 남는다
+        self.extra_duo = False
+        self.status = {u: "" for u in self.state}
+        self.fail_screens: set[str] = set()
+        # Duo 흉내: 펼침 여부·안쪽 방향(0 가로, 1 세로)
+        self.duo_open = False
+        self.duo_orient = 1
+        self.buttons = ["Closed", "Partially Open", "Open", "Rotate Right", "Home"]
+        self.osa_error = ""
+        self.session = "Aqua"
+        types = root / "types"
+        self.bundles = {}
+        for tid, displays in {
+            "pro": [{"deviceName": "primary", "displayType": "integrated", "width": 1206, "height": 2622, "scale": 3.0},
+                    {"deviceName": "external-0", "displayType": "tvOut", "width": 720, "height": 480, "scale": 1.0}],
+            "duo": [{"deviceName": "primary", "displayType": "integrated", "width": 1398, "height": 2034, "scale": 3.0},
+                    {"deviceName": "primary-1", "displayType": "integrated", "width": 2007, "height": 2853, "scale": 3.0}],
+        }.items():
+            b = types / f"{tid}.simdevicetype"
+            (b / "Contents/Resources").mkdir(parents=True)
+            with open(b / "Contents/Resources/capabilities.plist", "wb") as f:
+                plistlib.dump({"capabilities": {"displays": displays}}, f)
+            self.bundles[tid] = str(b)
+
+    def cp(self, cmd, out="", err="", rc=0):
+        return subprocess.CompletedProcess(cmd, rc, out, err)
+
+    def __call__(self, cmd: list[str], timeout: float = 120, check: bool = True):
+        self.calls.append(cmd)
+        if cmd[0] == "launchctl":
+            return self.cp(cmd, out=self.session + "\n")
+        if cmd[0] == "osascript":
+            res = self.osa(cmd)
+        else:
+            res = self.simctl(cmd, cmd[2:])
+        if check and res.returncode != 0:
+            raise dr.DRError(f"실패: {cmd}")
+        return res
+
+    def osa(self, cmd):
+        if self.osa_error:
+            return self.cp(cmd, err=self.osa_error, rc=1)
+        action = cmd[5]
+        if action == "list":
+            return self.cp(cmd, out="\n".join(self.buttons) + "\n")
+        btn = cmd[6]
+        if btn == "Open":
+            self.duo_open = True
+        elif btn == "Closed":
+            self.duo_open = False
+        elif btn == "Rotate Right":
+            self.duo_orient = 1 - self.duo_orient
+        return self.cp(cmd, out="ok")
+
+    def simctl(self, cmd, a):
+        if a[:2] == ["list", "devices"]:
+            devs = {
+                "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+                    {"name": "iPhone 18 Pro", "udid": PRO, "state": self.state[PRO],
+                     "deviceTypeIdentifier": "t.pro"}],
+                "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4": [
+                    {"name": "iPhone Duo", "udid": DUO, "state": self.state[DUO], "deviceTypeIdentifier": "t.duo"}],
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [
+                    {"name": "iPhone 18 Pro", "udid": OLD, "state": self.state[OLD], "deviceTypeIdentifier": "t.pro"}],
+                "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
+                    {"name": "iPhone Duo", "udid": "DDDD-DUO2", "state": "Shutdown", "deviceTypeIdentifier": "t.duo"}]
+                if self.extra_duo else [],
+                "com.apple.CoreSimulator.SimRuntime.watchOS-12-0": [
+                    {"name": "Apple Watch", "udid": "W", "state": "Shutdown", "deviceTypeIdentifier": "t.w"}],
+            }
+            return self.cp(cmd, out=json.dumps({"devices": devs}))
+        if a[:2] == ["list", "devicetypes"]:
+            return self.cp(cmd, out=json.dumps({"devicetypes": [
+                {"identifier": "t.pro", "name": "iPhone 18 Pro", "productFamily": "iPhone", "bundlePath": self.bundles["pro"]},
+                {"identifier": "t.duo", "name": "iPhone Duo", "productFamily": "iPhone", "bundlePath": self.bundles["duo"]},
+            ]}))
+        if a[0] == "ui":
+            u, key = a[1], a[2]
+            if self.state[u] != "Booted":
+                return self.cp(cmd, err="Unable to lookup in current state: Shutdown", rc=149)
+            if len(a) == 4:
+                self.ui[u][key] = a[3]
+                return self.cp(cmd)
+            return self.cp(cmd, out=self.ui[u][key] + "\n")
+        if a[0] == "status_bar":
+            u, op = a[1], a[2]
+            if op == "list":
+                body = self.status[u]
+                return self.cp(cmd, out="Current Status Bar Overrides:\n=============================\n" + body)
+            if op == "override":
+                self.status[u] = "Time: 09:41\n"
+            elif op == "clear":
+                self.status[u] = ""
+            return self.cp(cmd)
+        if a[0] == "boot":
+            self.state[a[1]] = "Booted"
+            return self.cp(cmd)
+        if a[0] == "bootstatus":
+            return self.cp(cmd)
+        if a[0] == "shutdown":
+            if self.state[a[1]] == "Shutdown":
+                return self.cp(cmd, err="Unable to shutdown device in current state: Shutdown", rc=149)
+            self.state[a[1]] = "Shutdown"
+            return self.cp(cmd)
+        if a[0] == "io" and a[2] == "screenshot":
+            u, out = a[1], Path(a[-1])
+            display = next((x.split("=", 1)[1] for x in a if x.startswith("--display=")), "primary")
+            if u in self.fail_screens:
+                return self.cp(cmd, err="boom", rc=1)
+            if u == DUO and display == "primary-1":
+                w, h = (2853, 2007) if self.duo_orient == 0 else (2007, 2853)
+            elif u == DUO:
+                w, h = 1398, 2034
+            else:
+                w, h = 1206, 2622
+            out.write_bytes(png_bytes(w, h))
+            return self.cp(cmd, out=f"Wrote screenshot to: {out}")
+        raise AssertionError(f"모르는 simctl 호출: {a}")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.env = {k: os.environ.get(k) for k in ("DR_STATE_DIR", "DR_NO_WAIT_UI", "DR_POSTURE_WAIT", "DR_RETENTION_DAYS")}
+        os.environ["DR_STATE_DIR"] = str(self.root / "state")
+        os.environ["DR_NO_WAIT_UI"] = "1"
+        os.environ["DR_POSTURE_WAIT"] = "0"
+        os.environ.pop("DR_RETENTION_DAYS", None)
+        self.sim = FakeSim(self.root)
+        self._orig_run = dr.run_cmd
+        self._orig_sleep = dr.time.sleep
+        dr.run_cmd = self.sim
+        dr.time.sleep = lambda s: None
+
+    def tearDown(self):
+        dr.run_cmd = self._orig_run
+        dr.time.sleep = self._orig_sleep
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def newrun(self) -> Path:
+        return dr.make_rundir("octo/app")
+
+
+class DevicesTest(Base):
+    def test_list_reads_displays_and_skips_non_ios(self):
+        devs = dr.list_devices()
+        self.assertEqual({d["udid"] for d in devs}, {PRO, DUO, OLD})
+        duo = next(d for d in devs if d["udid"] == DUO)
+        self.assertTrue(duo["foldable"])
+        self.assertEqual([(x["name"], x["width_pt"], x["height_pt"]) for x in duo["displays"]],
+                         [("primary", 466, 678), ("primary-1", 669, 951)])
+        pro = next(d for d in devs if d["udid"] == PRO)
+        self.assertFalse(pro["foldable"])  # tvOut 화면은 세지 않는다
+        self.assertEqual(devs[0]["state"], "Booted")  # 켜진 기기가 먼저
+
+    def test_resolve_ambiguous_name_is_refused(self):
+        with self.assertRaises(dr.DRError) as e:
+            dr.resolve(["iPhone 18 Pro"])
+        self.assertEqual(e.exception.code, 3)
+
+    def test_resolve_by_version_udid_and_booted(self):
+        self.assertEqual([d["udid"] for d in dr.resolve(["iPhone 18 Pro@26.0"])], [OLD])
+        self.assertEqual([d["udid"] for d in dr.resolve([DUO.lower(), "booted"])], [DUO, PRO])
+        self.assertEqual([d["udid"] for d in dr.resolve(["booted", PRO])], [PRO])  # 중복 제거
+
+    def test_resolve_missing_device(self):
+        with self.assertRaises(dr.DRError) as e:
+            dr.resolve(["iPhone 99"])
+        self.assertEqual(e.exception.code, 4)
+
+
+class RunDirTest(Base):
+    def test_rundir_collision_and_layout(self):
+        a = self.newrun()
+        b = self.newrun()
+        self.assertNotEqual(a, b)
+        self.assertEqual(a.parent.name, "octo-app")
+        self.assertTrue((b / "shots").is_dir() and (b / "ax").is_dir() and (b / "sheets").is_dir())
+
+    def test_cleanup_only_old_named_runs(self):
+        base = self.root / "state" / "octo-app"
+        old = base / "20200101-0000"
+        keep = base / dr.now().strftime("%Y%m%d-%H%M")
+        other = base / "notes"
+        for p in (old, keep, other):
+            p.mkdir(parents=True)
+        target = self.root / "outside" / "20200101-0001"
+        target.mkdir(parents=True)
+        (base / "20200101-0001").symlink_to(target)
+        (self.root / "state" / "locks" / "20200101-0000").mkdir(parents=True)
+        removed = dr.cleanup()
+        self.assertEqual(removed, ["octo-app/20200101-0000"])
+        self.assertTrue(keep.exists() and other.exists() and target.exists())
+        self.assertTrue((self.root / "state" / "locks" / "20200101-0000").exists())
+
+    def test_cleanup_respects_days_env_and_zero(self):
+        base = self.root / "state" / "r"
+        run = base / (dr.now() - dt.timedelta(days=3)).strftime("%Y%m%d-%H%M")
+        run.mkdir(parents=True)
+        self.assertEqual(dr.cleanup(0), [])
+        os.environ["DR_RETENTION_DAYS"] = "2"
+        self.assertEqual(len(dr.cleanup()), 1)
+
+
+class LockTest(Base):
+    def test_device_lock_follows_run_lifetime(self):
+        r1, r2 = self.newrun(), self.newrun()
+        dr.state_save(r1, [PRO])
+        dr.state_save(r1, [PRO])  # 같은 실행은 다시 잡아도 된다
+        with self.assertRaises(dr.DRError) as e:
+            dr.state_save(r2, [PRO])
+        self.assertEqual(e.exception.code, 6)
+        dr.state_restore(r1)
+        dr.state_save(r2, [PRO])  # 되돌린 뒤에는 잡힌다
+
+    def test_lock_of_deleted_run_is_stale(self):
+        import shutil
+        r1, r2 = self.newrun(), self.newrun()
+        dr.state_save(r1, [PRO])
+        shutil.rmtree(r1)
+        dr.state_save(r2, [PRO])
+
+    def test_lock_before_record_is_not_stolen(self):
+        # 잠금만 잡고 기록을 쓰기 전(state_save 도중)인 실행의 기기를 빼앗지 않는다 (리뷰 W3a)
+        r1, r2 = self.newrun(), self.newrun()
+        dr.acquire_lock(PRO, r1)
+        with self.assertRaises(dr.DRError) as e:
+            dr.state_save(r2, [PRO])
+        self.assertEqual(e.exception.code, 6)
+
+    def test_restore_twice_does_not_touch_next_run(self):
+        # A 되돌림 → B가 잡고 준비 → A를 다시 되돌려도 B의 값·잠금은 그대로 (리뷰 W1)
+        ra, rb = self.newrun(), self.newrun()
+        dr.state_save(ra, [PRO]); dr.state_prepare(ra); dr.state_restore(ra)
+        dr.state_save(rb, [PRO]); dr.state_prepare(rb)
+        before = dict(self.sim.ui[PRO]), self.sim.status[PRO]
+        self.assertEqual(dr.state_restore(ra), [])
+        self.assertEqual((dict(self.sim.ui[PRO]), self.sim.status[PRO]), before)
+        self.assertEqual(dr._owner_of(dr.lock_path(PRO)), f"run:{rb}")
+
+    def test_resave_after_restore_relocks(self):
+        # 같은 실행 폴더로 다시 쥐면 다른 실행이 빼앗지 못한다 (리뷰 W5)
+        ra, rb = self.newrun(), self.newrun()
+        dr.state_save(ra, [PRO]); dr.state_restore(ra)
+        dr.state_save(ra, [PRO])
+        with self.assertRaises(dr.DRError):
+            dr.state_save(rb, [PRO])
+
+    def test_release_only_own_lock(self):
+        ra, rb = self.newrun(), self.newrun()
+        dr.state_save(rb, [PRO])
+        dr.release_lock(PRO, ra)
+        self.assertTrue(dr.lock_path(PRO).exists())
+
+    def test_partial_lock_failure_releases_taken_locks(self):
+        r1, r2 = self.newrun(), self.newrun()
+        dr.state_save(r1, [DUO])
+        with self.assertRaises(dr.DRError):
+            dr.state_save(r2, [PRO, DUO])
+        dr.state_save(self.newrun(), [PRO])  # r2가 잡았던 PRO는 풀려 있어야 한다
+
+    def test_pid_lock(self):
+        dr.acquire_lock("devicehub")
+        dr.acquire_lock("devicehub")  # 같은 프로세스
+        p = dr.lock_path("devicehub")
+        (p / "owner").write_text("pid:999999999\n")  # 죽은 프로세스
+        dr.acquire_lock("devicehub")
+        self.assertEqual((p / "owner").read_text().strip(), f"pid:{os.getpid()}")
+        dr.release_lock("devicehub")
+        self.assertFalse(p.exists())
+
+
+class StateTest(Base):
+    def test_save_prepare_restore_roundtrip(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO, DUO])
+        st = dr.load_state(run)["devices"]
+        self.assertEqual(st[PRO]["appearance"], "dark")
+        self.assertFalse(st[DUO]["was_booted"])
+        dr.state_prepare(run)
+        self.assertEqual(self.sim.state[DUO], "Booted")
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "light", "content_size": "large"})
+        self.assertIn("09:41", self.sim.status[PRO])
+        self.assertEqual(dr.state_restore(run), [])
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "dark", "content_size": "extra-large"})
+        self.assertEqual(self.sim.status[PRO], "")
+        self.assertEqual(self.sim.state[DUO], "Shutdown")  # 꺼져 있던 기기만 끈다
+        self.assertEqual(self.sim.ui[DUO], {"appearance": "dark", "content_size": "small"})  # 끄기 전에 값도 되돌림 (W4)
+        self.assertEqual(self.sim.state[PRO], "Booted")
+        self.assertEqual(dr.state_restore(run), [])  # 두 번 불러도 된다
+
+    def test_existing_status_bar_override_is_kept(self):
+        self.sim.status[PRO] = "Time: 10:10\n"
+        run = self.newrun()
+        dr.state_save(run, [PRO])
+        dr.state_prepare(run)
+        self.assertEqual(self.sim.status[PRO], "Time: 10:10\n")
+        dr.state_restore(run)
+        self.assertEqual(self.sim.status[PRO], "Time: 10:10\n")
+        self.assertIn("status_bar_warning", dr.load_state(run)["devices"][PRO])
+
+    def test_save_does_not_overwrite_original_values(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO])
+        dr.state_prepare(run)
+        dr.state_save(run, [PRO])  # 준비 뒤 다시 저장해도 원래 값(dark)이 남는다
+        self.assertEqual(dr.load_state(run)["devices"][PRO]["appearance"], "dark")
+
+    def test_failed_restore_keeps_lock_and_retries(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run)
+        orig = self.sim.simctl
+        self.sim.simctl = lambda cmd, a: self.sim.cp(cmd, rc=1) if a[:3] == ["ui", PRO, "appearance"] else orig(cmd, a)
+        self.assertEqual(len(dr.state_restore(run)), 1)
+        self.assertTrue(dr.lock_path(PRO).exists())
+        self.assertNotIn("restored", dr.load_state(run)["devices"][PRO])
+        self.sim.simctl = orig
+        self.assertEqual(dr.state_restore(run), [])
+        self.assertFalse(dr.lock_path(PRO).exists())
+
+    def test_prepare_failure_still_clears_status_bar(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO])
+        orig = self.sim.simctl
+        self.sim.simctl = lambda cmd, a: self.sim.cp(cmd, rc=1) if a[:4] == ["ui", PRO, "appearance", "light"] else orig(cmd, a)
+        with self.assertRaises(dr.DRError):
+            dr.state_prepare(run)
+        self.sim.simctl = orig
+        dr.state_restore(run)
+        self.assertEqual(self.sim.status[PRO], "")  # (S3)
+
+    def test_save_failure_before_record_releases_lock(self):
+        # 기록 전에 실패하면 잠금을 풀어 다른 실행이 쓸 수 있다 (r2 R1)
+        ra, rb = self.newrun(), self.newrun()
+        orig = self.sim.simctl
+        self.sim.simctl = lambda cmd, a: self.sim.cp(cmd, rc=1) if a[:3] == ["ui", PRO, "appearance"] else orig(cmd, a)
+        with self.assertRaises(dr.DRError):
+            dr.state_save(ra, [PRO])
+        self.sim.simctl = orig
+        self.assertFalse(dr.lock_path(PRO).exists())
+        dr.state_save(rb, [PRO])
+
+    def test_restore_releases_orphan_lock(self):
+        # 강제 종료 등으로 기록 없이 남은 이 실행의 잠금은 restore가 푼다 (r2 R1)
+        ra, rb = self.newrun(), self.newrun()
+        dr.acquire_lock(PRO, ra)
+        self.assertEqual(dr.state_restore(ra), [])
+        dr.state_save(rb, [PRO])
+
+    def test_reprepare_overrides_status_bar_again(self):
+        # 되돌린 뒤 같은 폴더로 다시 준비해도 9:41로 고정한다 (r2 R2)
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run); dr.state_restore(run)
+        self.assertEqual(self.sim.status[PRO], "")
+        dr.state_save(run, [PRO]); dr.state_prepare(run)
+        self.assertIn("09:41", self.sim.status[PRO])
+
+    def test_device_shut_down_midway_is_booted_to_restore(self):
+        # 원래 꺼진 기기가 도중에 꺼져도 켜서 값을 되돌린 뒤 끈다 (r2 S-a)
+        run = self.newrun()
+        dr.state_save(run, [DUO]); dr.state_prepare(run)
+        self.sim.state[DUO] = "Shutdown"
+        self.assertEqual(dr.state_restore(run), [])
+        self.assertEqual(self.sim.ui[DUO], {"appearance": "dark", "content_size": "small"})
+        self.assertEqual(self.sim.state[DUO], "Shutdown")
+
+    def test_restore_before_prepare_does_not_boot(self):
+        run = self.newrun()
+        dr.state_save(run, [DUO])
+        dr.state_restore(run)
+        self.assertFalse(any(c[2:3] == ["boot"] for c in self.sim.calls if len(c) > 2))
+
+    def test_missing_lock_is_warning_not_failure(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run)
+        import shutil
+        shutil.rmtree(dr.lock_path(PRO))
+        self.assertEqual(dr.main(["state", "restore", str(run)]), 0)
+
+    def test_restore_timeout_on_one_device_continues_others(self):
+        # 한 기기의 시간 초과가 다른 기기 되돌리기를 막지 않는다 (r3 W-1)
+        run = self.newrun()
+        dr.state_save(run, [DUO, PRO]); dr.state_prepare(run)
+        self.sim.state[DUO] = "Shutdown"
+        orig = self.sim.simctl
+        def slow(cmd, a):
+            if a[0] == "bootstatus":
+                raise dr.DRError("시간 초과(600초)")
+            return orig(cmd, a)
+        self.sim.simctl = slow
+        problems = dr.state_restore(run)
+        st = dr.load_state(run)["devices"]
+        self.assertTrue(st[PRO].get("restored"))
+        self.assertIn("restore_failed", st[DUO])
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(dr.lock_path(DUO).exists())
+
+    def test_booted_device_shut_down_midway_is_rebooted(self):
+        # 원래 켜진 기기를 누가 껐어도 켜서 되돌리고 켠 채로 둔다 (r3 S-1)
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run)
+        self.sim.state[PRO] = "Shutdown"
+        self.assertEqual(dr.state_restore(run), [])
+        self.assertEqual(self.sim.state[PRO], "Booted")
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "dark", "content_size": "extra-large"})
+
+    def test_resave_without_prepare_does_not_boot(self):
+        # 되돌린 뒤 다시 쥐기만 하고 되돌리면 꺼진 기기를 켜지 않는다 (r3 S-2)
+        run = self.newrun()
+        dr.state_save(run, [DUO]); dr.state_prepare(run); dr.state_restore(run)
+        n = len(self.sim.calls)
+        dr.state_save(run, [DUO]); dr.state_restore(run)
+        self.assertFalse(any(len(c) > 2 and c[2] == "boot" for c in self.sim.calls[n:]))
+
+    def test_shot_without_prepare_is_restored(self):
+        # prepare 없이 찍어도 바꾼 모드를 되돌린다 (r4 R4-1)
+        run = self.newrun()
+        dr.state_save(run, [PRO])
+        dr.shot(run, "S-1", "d", ["dark", "ax"], None, None, None, 1, 10)
+        self.assertEqual(dr.state_restore(run), [])
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "dark", "content_size": "extra-large"})
+        self.sim.ui[PRO] = {"appearance": "light", "content_size": "medium"}
+        # 되돌린 뒤 다시 쥐고 prepare 없이 찍은 경우
+        run2 = self.newrun()
+        dr.state_save(run2, [PRO]); dr.state_prepare(run2); dr.state_restore(run2)
+        dr.state_save(run2, [PRO])
+        dr.shot(run2, "S-1", "d", ["dark"], None, None, None, 1, 10)
+        dr.state_restore(run2)
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "light", "content_size": "medium"})
+
+    def test_cleanup_keeps_unrestored_run(self):
+        base = self.root / "state" / "octo-app"
+        old = base / "20200101-0000"
+        old.mkdir(parents=True)
+        (old / "device-state.json").write_text(json.dumps({"devices": {PRO: {"name": "x"}}}))
+        self.assertEqual(dr.cleanup(), [])
+
+    def test_no_erase_ever(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO, DUO])
+        dr.state_prepare(run)
+        dr.state_restore(run)
+        self.assertFalse(any("erase" in c for c in self.sim.calls))
+
+
+class ShotTest(Base):
+    def test_modes_across_devices(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO, OLD])
+        dr.state_prepare(run)
+        res = dr.shot(run, "S-20", "empty", ["light", "dark", "ax"], [PRO, OLD], None, None, 2, 10)
+        self.assertEqual(len(res), 6)
+        self.assertTrue(all(r["ok"] for r in res))
+        self.assertTrue((run / "shots/iPhone-18-Pro/S-20-empty.ax.png").exists())
+        self.assertEqual(len({r["file"] for r in res}), 6)  # 이름이 같은 기기도 다른 파일 (W2)
+        self.assertTrue((run / "shots/iPhone-18-Pro-26.0/S-20-empty.ax.png").exists())
+        pro_dark = next(r for r in res if r["udid"] == PRO and r["mode"] == "dark")
+        self.assertEqual((pro_dark["width"], pro_dark["height"]), (1206, 2622))
+        self.assertEqual(self.sim.ui[PRO], {"appearance": "light", "content_size": "large"})  # 다음 이동은 기본 모드
+        ax_calls = [c for c in self.sim.calls if c[-2:] == ["content_size", "accessibility-extra-extra-extra-large"]]
+        self.assertEqual(len(ax_calls), 2)
+        lines = (run / "shots/index.jsonl").read_text().splitlines()
+        self.assertEqual(len(lines), 6)
+
+    def test_posture_folder_and_display(self):
+        run = self.newrun()
+        dr.state_save(run, [DUO])
+        dr.state_prepare(run)
+        res = dr.shot(run, "S-30", "default", ["light"], [DUO], "primary-1", "rotopen", 1, 10)
+        self.assertEqual(res[0]["file"], "shots/iPhone-Duo/rotopen/S-30-default.light.png")
+        self.assertTrue(any("--display=primary-1" in c for c in self.sim.calls))
+
+    def test_failure_is_reported_not_raised(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO, DUO])
+        dr.state_prepare(run)
+        self.sim.fail_screens.add(OLD)
+        dr.state_save(run, [OLD])
+        dr.state_prepare(run)
+        res = dr.shot(run, "S-1", "default", ["light"], None, None, None, 2, 10)
+        self.assertEqual(sorted(r["ok"] for r in res), [False, True])
+        self.assertEqual(self.sim.ui[OLD]["appearance"], "light")
+
+    def test_default_targets_split_foldables(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO, DUO])
+        dr.state_prepare(run)
+        res = dr.shot(run, "S-1", "default", ["light"], None, None, None, 2, 10)
+        self.assertEqual({r["udid"] for r in res}, {PRO})  # 자세가 없으면 일반 기기만
+        res = dr.shot(run, "S-1", "default", ["light"], None, "primary", "closed", 2, 10)
+        self.assertEqual({r["udid"] for r in res}, {DUO})  # 자세가 있으면 접이식만
+        with self.assertRaises(dr.DRError):
+            dr.shot(run, "S-1", "default", ["light"], [DUO], None, None, 1, 10)  # 접이식은 화면을 정해야 함
+        with self.assertRaises(dr.DRError):
+            dr.shot(run, "S-1", "default", ["light"], [PRO], "primary-1", "open", 1, 10)
+
+    def test_unsaved_device_and_bad_mode_are_refused(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO])
+        with self.assertRaises(dr.DRError):
+            dr.shot(run, "S-1", "default", ["light"], [DUO], None, None, 1, 10)
+        with self.assertRaises(dr.DRError):
+            dr.shot(run, "S-1", "default", ["sepia"], None, None, None, 1, 10)
+
+    def test_one_device_error_does_not_lose_others(self):
+        # 한 기기의 예외가 다른 기기 기록을 지우지 않는다 (W8)
+        run = self.newrun()
+        dr.state_save(run, [PRO, OLD]); dr.state_prepare(run)
+        orig = self.sim.simctl
+        def flaky(cmd, a):
+            if a[:3] == ["ui", OLD, "appearance"] and len(a) == 4 and a[3] == "dark":
+                return self.sim.cp(cmd, rc=1)
+            return orig(cmd, a)
+        self.sim.simctl = flaky
+        res = dr.shot(run, "S-1", "d", ["light", "dark"], None, None, None, 2, 10)
+        self.assertEqual(sum(r["ok"] for r in res), 3)
+        self.assertEqual(len((run / "shots/index.jsonl").read_text().splitlines()), 4)
+
+    def test_shot_refuses_restored_device(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run); dr.state_restore(run)
+        with self.assertRaises(dr.DRError):
+            dr.shot(run, "S-1", "d", ["light"], [PRO], None, None, 1, 10)
+        self.assertEqual(self.sim.ui[PRO]["appearance"], "dark")  # 되돌린 값을 바꾸지 않음 (S4)
+
+    def test_restored_device_shot_code(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_restore(run)
+        with self.assertRaises(dr.DRError) as e:
+            dr.shot(run, "S-1", "d", ["light"], [PRO], None, None, 1, 10)
+        self.assertEqual(e.exception.code, 6)  # (r2 S-b)
+
+    def test_device_dir_case_insensitive(self):
+        others = [{"name": "iPhone Test", "dir": "iPhone-Test", "runtime": "1.0", "udid": "X"}]
+        d = dr._device_dir({"name": "iphone test", "runtime": "2.0", "udid": "Y"}, others)
+        self.assertNotEqual(d.lower(), "iphone-test")
+
+    def test_parallel_range(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO]); dr.state_prepare(run)
+        with self.assertRaises(dr.DRError):
+            dr.shot(run, "S-1", "d", ["light"], None, None, None, 0, 10)
+
+    def test_screen_id_cannot_escape_folder(self):
+        run = self.newrun()
+        dr.state_save(run, [PRO])
+        dr.state_prepare(run)
+        res = dr.shot(run, "../../evil", "x/y", ["light"], None, None, None, 1, 10)
+        self.assertTrue((run / res[0]["file"]).resolve().is_relative_to(run.resolve()))
+        self.assertNotIn("/", res[0]["file"].split("shots/iPhone-18-Pro/")[1])
+        for bad in ("..", ".", "../..", "..."):
+            self.assertNotIn(dr.slug(bad), ("", ".", ".."))  # (S1)
+        self.assertEqual(dr.make_rundir("..").parent.parent, dr.state_root())
+
+
+class DuoTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.run_dir = self.newrun()
+        dr.state_save(self.run_dir, [DUO])
+        dr.state_prepare(self.run_dir)
+
+    def presses(self):
+        return [c[6] for c in self.sim.calls if c[0] == "osascript" and c[5] == "press"]
+
+    def test_closed(self):
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "closed"), "primary")
+        self.assertFalse(self.sim.duo_open)
+        self.assertEqual(self.sim.duo_orient, 0)  # 닫기 전에 가로로 맞춘다
+        self.assertEqual(self.presses(), ["Open", "Rotate Right", "Closed"])
+
+    def test_rotated_half(self):
+        self.sim.duo_orient = 0
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "rothalf"), "primary-1")
+        self.assertEqual(self.sim.duo_orient, 1)
+        self.assertEqual(self.presses(), ["Open", "Rotate Right", "Partially Open"])
+
+    def test_open_already_landscape_needs_no_rotation(self):
+        self.sim.duo_orient = 0
+        dr.duo_set(self.run_dir, DUO, "open")
+        self.assertEqual(self.presses(), ["Open"])
+
+    def test_rotation_that_never_takes_effect_fails(self):
+        self.sim.osa = lambda cmd: self.sim.cp(cmd, out="ok")  # 눌러도 바뀌지 않음
+        with self.assertRaises(dr.DRError):
+            dr.duo_set(self.run_dir, DUO, "open")
+        self.assertFalse(dr.lock_path("devicehub").exists())  # 실패해도 잠금을 푼다
+
+    def test_restore(self):
+        self.sim.duo_orient = 1
+        dr.duo_restore(self.run_dir, DUO)
+        self.assertTrue(self.sim.duo_open)
+        self.assertEqual(self.sim.duo_orient, 0)
+
+    def test_buttons_and_permission_errors(self):
+        self.assertIn("Partially Open", dr.duo_buttons(DUO))
+        self.sim.osa_error = "execution error: System Events got an error: osascript is not allowed assistive access. (-1719)"
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_buttons(DUO)
+        self.assertEqual(e.exception.code, 5)
+        self.sim.osa_error = ""
+        self.sim.session = "Background"
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_buttons(DUO)
+        self.assertEqual(e.exception.code, 5)
+        self.assertFalse(any(c[0] == "osascript" for c in self.sim.calls[-2:]))  # GUI가 아니면 누르지 않는다
+        self.sim.session = "Aqua"
+        self.sim.osa_error = "execution error: (-10810)"
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_buttons(DUO)
+        self.assertEqual(e.exception.code, 5)
+
+    def test_non_foldable_and_duplicate_names_refused(self):
+        dr.state_save(self.run_dir, [PRO]); dr.state_prepare(self.run_dir)
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, PRO, "open")
+        self.assertEqual(e.exception.code, 2)  # (S11)
+        self.sim.extra_duo = True
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, DUO, "open")
+        self.assertEqual(e.exception.code, 3)  # 이름이 같은 Duo가 있으면 누르지 않음 (W6)
+        self.assertEqual(self.presses(), [])
+
+    def test_buttons_takes_devicehub_lock(self):
+        other = dr.lock_path("devicehub")
+        other.mkdir(parents=True)
+        (other / "owner").write_text(f"pid:{os.getppid()}\n")  # 살아 있는 다른 프로세스 (W7)
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_buttons(DUO)
+        self.assertEqual(e.exception.code, 6)
+
+    def test_unknown_button_is_never_pressed(self):
+        with self.assertRaises(dr.DRError):
+            dr._press("iPhone Duo", "Home")
+        self.assertEqual(self.presses(), [])
+
+
+class ReportTest(Base):
+    def test_report_escapes_and_links_relative(self):
+        run = self.newrun()
+        (run / "findings.md").write_text("<script>alert(1)</script> P1")
+        (run / "shots/index.jsonl").write_text(json.dumps({
+            "ok": True, "screen": "S-1", "state": "default", "device": "iPhone <b>", "posture": None,
+            "mode": "dark", "file": "shots/iPhone/S-1-default.dark.png"}) + "\n{broken\n")
+        html_text = dr.report(run).read_text()
+        self.assertNotIn("<script>", html_text)
+        self.assertIn("&lt;script&gt;", html_text)
+        self.assertIn("src='shots/iPhone/S-1-default.dark.png'", html_text)
+        self.assertIn("iPhone &lt;b&gt;", html_text)
+
+    def test_report_keeps_last_shot_only(self):
+        run = self.newrun()
+        line = {"ok": True, "screen": "S-1", "state": "d", "device": "P", "posture": None, "mode": "light",
+                "file": "shots/P/S-1-d.light.png"}
+        (run / "shots/index.jsonl").write_text(json.dumps(line) + "\n" + json.dumps(line) + "\n")
+        self.assertEqual(dr.report(run).read_text().count("<figure>"), 1)
+
+
+class CliTest(Base):
+    def test_exit_codes(self):
+        self.assertEqual(dr.main(["resolve", "iPhone 18 Pro"]), 3)
+        self.assertEqual(dr.main(["resolve", "nope"]), 4)
+        self.assertEqual(dr.main(["state", "save", str(self.root / "none"), PRO]), 2)
+        self.assertEqual(dr.main(["bogus"]), 2)
+        self.assertEqual(dr.main(["--help"]), 0)
+        run = self.newrun()
+        self.assertEqual(dr.main(["shot", str(run), "--screen=S-1", "--parallel=two"]), 2)
+        self.assertEqual(dr.main(["shot", str(run), "--screen="]), 2)
+        os.environ["DR_RETENTION_DAYS"] = "abc"
+        self.assertEqual(dr.cleanup(), [])
+        self.assertEqual([d["udid"] for d in dr.resolve(["iPhone 18 Pro@26"])], [OLD])
+
+
+class ContrastTest(unittest.TestCase):
+    def test_known_values(self):
+        self.assertAlmostEqual(contrast.ratio("#000", "#fff"), 21.0, places=2)
+        self.assertAlmostEqual(contrast.ratio("#fff", "#fff"), 1.0, places=2)
+        self.assertEqual(round(contrast.ratio("#767676", "#ffffff"), 2), 4.54)
+
+    def test_threshold_uses_unrounded_value(self):
+        # #118a11 on white = 4.4994 → 표시는 4.5지만 AA(4.5) 미달이어야 한다
+        r = contrast.judge("#118a11", "#ffffff")
+        self.assertEqual(r["ratio"], 4.5)
+        self.assertFalse(r["aa"])
+        self.assertTrue(contrast.judge("#777777", "#ffffff", large=True)["aa"])
+
+    def test_alpha_and_formats(self):
+        self.assertAlmostEqual(contrast.ratio("rgba(0,0,0,0.5)", "#fff"), contrast.ratio("#808080", "#fff"), places=1)
+        self.assertAlmostEqual(contrast.ratio("#00000080", "#fff"), contrast.ratio("rgba(0,0,0,0.502)", "#fff"), places=2)
+        self.assertEqual(contrast.parse("0xFF0000"), (255, 0, 0, 1.0))
+        with self.assertRaises(ValueError):
+            contrast.ratio("#000", "rgba(255,255,255,0.5)")  # 배경이 투명하면 계산하지 않는다
+        with self.assertRaises(ValueError):
+            contrast.parse("rgb(300,0,0)")
+
+    def test_cli(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump([{"name": "본문", "fg": "#000", "bg": "#fff"}, {"name": "보조", "fg": "#999", "bg": "#fff"}], f)
+        try:
+            self.assertEqual(contrast.main([f"--pairs={f.name}", "--json"]), 1)
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(contrast.main(["#000", "#fff"]), 0)
+        self.assertEqual(contrast.main(["#000"]), 2)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(["#000", {"fg": "#000", "bg": "#fff", "large": "false"}], f)
+        try:
+            self.assertEqual(contrast.main([f"--pairs={f.name}"]), 2)  # 형식 오류는 traceback 대신 2 (S5·N2)
+        finally:
+            os.unlink(f.name)
+
+
+if __name__ == "__main__":
+    unittest.main()
