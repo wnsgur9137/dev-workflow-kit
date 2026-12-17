@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-17
+
+### 추가
+- 새 skill `design-review`: 이 Mac의 iOS 시뮬레이터 여러 대에서 앱 화면을 라이트·다크·큰 글자(AX5)로 **동시에** 찍고(기본 2대), iPhone Duo 같은 접이식 기기는 **자세마다**(닫힘·반쯤 접힘·펼침·회전) 찍습니다. 화면 디자인·접근성(색 토큰 대비 계산)·코드 일관성/HIG/문구 관점의 에이전트 셋으로 동시에 진단하고, 진행자가 P0·P1을 다시 확인해 합친 보고서를 보여 준 뒤 멈춥니다. 결정을 하나씩 받고, 요약 문서를 PR로 올리고, 고칠 방향별로 이슈를 만들어 `/pipeline`·`/orchestrate`에 넘깁니다. 화면 모드·글자 크기·상태 막대·켜짐은 끝날 때와 중단될 때 되돌리고(초기화하지 않음), 같은 기기를 두 실행이 함께 쓰지 못하게 잠급니다. 실행 결과(스크린샷·진단·`report.html`)는 저장소 밖 `~/.local/state/dev-workflow-kit/design-review/`에 30일 보관합니다. 도우미 스크립트 `design_review.py`·`contrast.py`·`contact_sheet.swift`·`duo_posture.js`. macOS 앱은 실험 뒤 다음 버전에서 다룹니다. 설계: ADR-012.
+
 ## [3.5.0] - 2026-12-15
 
 ### 추가
@@ -142,7 +147,9 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.4.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.6.0...HEAD
+[3.6.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.6.0
+[3.5.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.5.0
 [3.4.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.4.0
 [3.3.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.3.0
 [3.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.2.0
