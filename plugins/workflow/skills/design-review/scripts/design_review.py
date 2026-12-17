@@ -371,10 +371,10 @@ def _status_overrides(udid: str) -> str:
 
 def _device_dir(rec: dict, others: list[dict]) -> str:
     """스크린샷 폴더 이름. 이름이 같은 기기가 이미 있으면 버전을, 그래도 겹치면 UDID 앞부분을 붙인다."""
-    used = {o.get("dir") for o in others}
+    used = {(o.get("dir") or "").lower() for o in others}  # macOS 파일 시스템은 대소문자를 구별하지 않는다
     cands = [] if any(o["name"] == rec["name"] for o in others) else [slug(rec["name"])]
     cands += [slug(f"{rec['name']}@{rec['runtime']}"), slug(f"{rec['name']}-{rec['udid'][:8]}"), slug(rec["udid"])]
-    return next(c for c in cands if c not in used)
+    return next(c for c in cands if c.lower() not in used)
 
 
 def state_save(run: Path, udids: list[str]) -> dict:
@@ -392,6 +392,18 @@ def state_save(run: Path, udids: list[str]) -> dict:
             release_lock(u, run)
         raise
     data = load_state(run)
+    try:
+        _save_records(run, data, udids, devices)
+    except BaseException:
+        # 기록을 쓰기 전에 실패한 기기의 잠금은 되돌릴 값이 없으니 바로 푼다(남으면 restore로도 풀 수 없다)
+        for u in locked:
+            if u not in load_state(run)["devices"]:
+                release_lock(u, run)
+        raise
+    return data
+
+
+def _save_records(run: Path, data: dict, udids: list[str], devices: dict) -> None:
     for u in udids:
         if u in data["devices"]:
             data["devices"][u].pop("restored", None)  # 같은 실행이 다시 쥔다 — 원래 값은 처음 저장한 것을 쓴다
@@ -407,7 +419,6 @@ def state_save(run: Path, udids: list[str]) -> dict:
             rec["status_bar"] = _status_overrides(u)
         data["devices"][u] = rec
         save_state_file(run, data)
-    return data
 
 
 def state_prepare(run: Path) -> None:
@@ -426,11 +437,12 @@ def state_prepare(run: Path) -> None:
             save_state_file(run, data)
         if rec.get("status_bar"):
             rec["status_bar_warning"] = "원래 상태 막대 덮어쓰기가 있어 끝날 때 지우지 않습니다"
-        elif not rec.get("status_bar_overridden"):
-            rec["status_bar_overridden"] = True  # 명령보다 먼저 저장해 중간에 실패해도 되돌리게 한다
+        else:
+            rec["status_bar_overridden"] = True  # 명령보다 먼저 저장해 중간에 실패해도 되돌리게 한다(덮어쓰기는 여러 번 해도 같다)
             save_state_file(run, data)
             simctl("status_bar", u, "override", "--time", "9:41", "--batteryState", "charged",
                    "--batteryLevel", "100", "--cellularBars", "4", "--wifiBars", "3")
+        rec["prepared"] = True  # 이제 값을 바꾼다 — 끝날 때 꺼져 있어도 켜서 되돌려야 한다
         save_state_file(run, data)
         simctl("ui", u, "appearance", "light")
         simctl("ui", u, "content_size", "large")
@@ -441,29 +453,40 @@ def state_restore(run: Path) -> list[str]:
     하나가 실패해도 나머지를 계속하고, 실패한 기기는 잠금을 유지한 채 실패를 돌려준다."""
     data = load_state(run)
     problems = []
+    try:
+        booted = {d["udid"] for d in list_devices() if d["state"] == "Booted"}
+    except DRError as e:
+        return [f"기기 목록을 읽지 못해 아무것도 되돌리지 않음: {e}"]
     for u, rec in data["devices"].items():
         if rec.get("restored"):
             continue
-        if _owner_of(lock_path(u)) not in ("", f"run:{run}"):
+        with _locks_mutex():
+            owner = _owner_of(lock_path(u))
+        if owner not in ("", f"run:{run}"):
             problems.append(f"{rec.get('name', u)}: 잠금이 다른 실행에 있어 건드리지 않음")
             continue
+        if owner == "":
+            problems.append(f"경고: {rec.get('name', u)}: 잠금이 없어져 있었음(누가 지웠을 수 있음) — 되돌리기는 진행")
         steps = []
-        if rec.get("appearance"):
+        if not rec.get("was_booted") and u not in booted:
+            if rec.get("prepared") or rec.get("status_bar_overridden"):
+                steps += [("boot", u), ("bootstatus", u, "-b")]  # 도중에 꺼졌어도 바뀐 값은 남는다 — 켜서 되돌린다
+            else:
+                steps = []  # 값을 바꾸기 전에 끝났다 — 끄기만 하면 된다
+        changed = rec.get("prepared") or rec.get("was_booted") or rec.get("status_bar_overridden")
+        if changed and rec.get("appearance"):
             steps.append(("ui", u, "appearance", rec["appearance"]))
-        if rec.get("content_size"):
+        if changed and rec.get("content_size"):
             steps.append(("ui", u, "content_size", rec["content_size"]))
         if rec.get("status_bar_overridden"):
             steps.append(("status_bar", u, "clear"))
         if not rec.get("was_booted"):
-            booted = any(d["udid"] == u and d["state"] == "Booted" for d in list_devices())
-            if not booted:
-                steps = []  # 이미 꺼졌으면 설정을 바꿀 수 없다(켜기 전 실패 등)
             steps.append(("shutdown", u))  # 원래 꺼져 있던 기기만 끈다
         failed = []
-        for s in steps:
-            cp = simctl(*s, check=False)
-            if cp.returncode != 0 and not (s[0] == "shutdown" and "current state: Shutdown" in cp.stderr):
-                failed.append(" ".join(s[:1] + s[2:]))
+        for s_ in steps:
+            cp = simctl(*s_, check=False, timeout=600 if s_[0] == "bootstatus" else 120)
+            if cp.returncode != 0 and not (s_[0] in ("shutdown", "boot") and "current state:" in cp.stderr):
+                failed.append(" ".join(s_[:1] + s_[2:]))
         if failed:
             rec["restore_failed"] = failed
             problems.append(f"{rec.get('name', u)}: {', '.join(failed)} 실패 — 잠금을 유지함, 다시 `state restore {run}`")
@@ -472,6 +495,13 @@ def state_restore(run: Path) -> list[str]:
             rec["restored"] = True
             save_state_file(run, data)
             release_lock(u, run)
+    # 기록 없이 남은 이 실행의 잠금(save 도중 강제 종료 등)은 기기를 건드리지 않았으므로 푼다
+    locks = state_root() / "locks"
+    if locks.is_dir():
+        for p in locks.glob("*.lock"):
+            name = p.name[:-5]
+            if name not in data["devices"] and _owner_of(p) == f"run:{run}":
+                release_lock(name, run)
     save_state_file(run, data)
     return problems
 
@@ -504,6 +534,9 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
     devs = {u: r for u, r in data["devices"].items() if not r.get("restored")}
     # 접이식 기기는 화면이 둘이라 자세와 화면을 정해야 찍힌다: 자세가 없으면 일반 기기만, 있으면 접이식 기기만 기본 대상
     targets = udids or [u for u, r in devs.items() if bool(r.get("foldable")) == bool(posture)]
+    released = [u for u in targets if u not in devs and data["devices"].get(u, {}).get("restored")]
+    if released:
+        raise DRError(f"이미 되돌린 기기입니다 — 다시 찍으려면 `state save {run} <UDID>`부터: {', '.join(released)}", 6)
     unknown = [u for u in targets if u not in devs]
     if unknown:
         raise DRError(f"이 실행이 쥔 기기가 아닙니다(먼저 state save): {', '.join(unknown)}", 2)
@@ -801,10 +834,11 @@ def main(argv: list[str]) -> int:
                 print("준비함: 9:41·배터리 100%·라이트·기본 글자 크기")
             elif sub == "restore":
                 problems = state_restore(run)
+                fails = [p for p in problems if not p.startswith("경고:")]
                 for p in problems:
-                    print(f"되돌리지 못함: {p}", file=sys.stderr)
-                print("되돌림" if not problems else "일부 되돌리지 못함")
-                return 1 if problems else 0
+                    print(p if p.startswith("경고:") else f"되돌리지 못함: {p}", file=sys.stderr)
+                print("되돌림" if not fails else "일부 되돌리지 못함")
+                return 1 if fails else 0
             else:
                 raise DRError(f"모르는 state 명령: {sub}", 2)
         elif cmd == "shot":

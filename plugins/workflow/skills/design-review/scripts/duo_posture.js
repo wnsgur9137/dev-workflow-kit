@@ -70,15 +70,27 @@ function run(argv) {
   }
   if (action === 'press') {
     if (ALLOWED.indexOf(help) < 0) throw new Error('정하지 않은 버튼은 누르지 않습니다: ' + help);
-    // 같은 help의 다른 버튼(예: 상세 영역의 "Open")을 누르지 않게, 자세 버튼 넷이 함께 있는 막대 안의 버튼만 고른다
+    // 같은 help의 다른 버튼(예: 상세 영역의 "Open")을 누르지 않게, 조상 3단계 안에 자세 버튼(Closed·Open·Rotate Right)이
+    // 모두 있는 버튼만 고른다. 버튼마다 그룹으로 감싸져 있거나 회전 버튼이 따로 묶여 있어도 찾을 수 있게 한 단계씩 넓힌다.
     const acc = [];
     walk(w, 0, k => { try { return k.role() === 'AXButton' && k.help() === help; } catch (x) { return false; } }, true, acc);
-    const inBar = acc.filter(b => {
-      try {
-        const sib = b.attributes.byName('AXParent').value().uiElements().map(e => { try { return e.help() || ''; } catch (x) { return ''; } });
-        return sib.indexOf('Closed') >= 0 && sib.indexOf('Open') >= 0;
-      } catch (x) { return false; }
+    function helpsUnder(e) {
+      const hs = [];
+      walk(e, 0, k => { try { const h = k.help() || ''; if (h) hs.push(h); } catch (x) {} return false; }, false, null);
+      return hs;
+    }
+    // 후보마다 자세 막대가 처음 나오는 조상 단계를 구하고, 가장 가까운 단계의 후보만 남긴다
+    const levels = acc.map(b => {
+      let e = b;
+      for (let i = 1; i <= 3; i++) {
+        try { e = e.attributes.byName('AXParent').value(); } catch (x) { return 0; }
+        const hs = helpsUnder(e);
+        if (['Closed', 'Open', 'Rotate Right'].every(h => hs.indexOf(h) >= 0)) return i;
+      }
+      return 0;
     });
+    const best = Math.min.apply(null, levels.filter(l => l > 0).concat([99]));
+    const inBar = acc.filter((b, i) => levels[i] === best);
     if (inBar.length !== 1) throw new Error('자세 버튼을 하나로 정하지 못했습니다: ' + help + ' (' + inBar.length + '개)');
     if (!titleIs(w, device)) throw new Error('누르기 직전 Device Hub 창이 바뀌었습니다: ' + w.name());
     inBar[0].actions.byName('AXPress').perform();
