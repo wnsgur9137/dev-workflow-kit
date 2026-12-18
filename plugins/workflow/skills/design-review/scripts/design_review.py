@@ -785,7 +785,11 @@ def duo_set(run: Path, udid: str, posture: str) -> str:
         if posture == "closed":
             _rotate_to(run, udid, name, 0)
             _press(name, "Closed")
-            if _stable_orientation(run, udid, "primary") == 0:  # 닫힘은 세로로 찍는다 — 가로면 자세가 예상과 다르다
+            try:
+                outer = _stable_orientation(run, udid, "primary")
+            except DRError as e:
+                raise DRError(f"닫힘 뒤 바깥 화면을 확인하지 못했습니다: {e}") from e
+            if outer == 0:  # 닫힘은 세로로 찍는다 — 가로면 자세가 예상과 다르다
                 raise DRError("닫힘 뒤 바깥 화면이 가로입니다 — 자세를 확인하고 다시 하세요")
             return "primary"
         _rotate_to(run, udid, name, 1 if posture.startswith("rot") else 0)

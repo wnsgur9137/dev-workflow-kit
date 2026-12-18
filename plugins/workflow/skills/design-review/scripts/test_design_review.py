@@ -945,6 +945,14 @@ class DuoPostureJXATest(unittest.TestCase):
         cp = self.jxa("bar", "-", btns)
         self.assertNotIn("Rotate Right", cp.stdout.split("\n"))
 
+    def test_lone_screen_target_refused(self):
+        # 형제 없이 혼자인 앱 화면 버튼(help가 Rotate Right)도 누르지 않는다 (PR #70 S12)
+        btns = [x for x in self.real() if x["help"] != "Rotate Right"] + [self.b([0, 0, 0, 0, 2, 4], "Rotate Right")]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertNotEqual(cp.returncode, 0, cp.stdout)
+        cp = self.jxa("bar", "-", btns)
+        self.assertNotIn("Rotate Right", cp.stdout.split("\n"))
+
     def test_bar_list_undetermined_still_lists(self):
         # 막대를 정하지 못해도 진단용으로 이름을 보여 준다 (PR #70 N7)
         cp = self.jxa("bar", "-", [self.b(self.BAR + [7], "Closed"), self.b(self.BAR + [5], "Rotate Right")])

@@ -128,19 +128,25 @@ function groupsAt(buttons, up) {
 const MAX_UP = 2;
 // 넓혀서 찾은 버튼은 그 버튼의 가장 가까운 묶음(같은 부모의 버튼들)이 모두 Device Hub 막대 버튼일 때만 받는다 —
 // 막대와 같은 부모 아래에는 기기 화면(검토 대상 앱)의 접근성 트리도 있어, 앱 안의 같은 이름 버튼을 누르지 않게 한다.
-const BAR_NAMES = ['Home', 'Screenshot', 'Record Screen', 'Rotate Right', 'Closed', 'Partially Open', 'Open'];
+const BAR_NAMES = ALLOWED.concat(['Home', 'Screenshot', 'Record Screen']);
 
+// 막대를 정한 단계보다 넓혀 찾은 버튼에만 쓴다: 같은 부모의 버튼이 모두 막대 이름이고, 자기 말고 막대 이름 버튼이 하나 이상 있어야 한다
+// (앱 화면 버튼은 대개 help가 없어 목록에 혼자 들어온다). 버튼마다 그룹으로 감싼 레이아웃은 막대를 넓힌 단계에서 정하므로 이 검사를 받지 않는다
+// — 그 레이아웃에서는 앱 버튼과 구별할 수 없다는 한계가 있다.
 function inBarLikeGroup(buttons, b) {
   const key = b.path.slice(0, b.path.length - 1).join('/');
-  return buttons.filter(x => x.path.slice(0, x.path.length - 1).join('/') === key).every(x => BAR_NAMES.indexOf(x.help) >= 0);
+  const sib = buttons.filter(x => x.path.slice(0, x.path.length - 1).join('/') === key);
+  return sib.length >= 2 && sib.every(x => BAR_NAMES.indexOf(x.help) >= 0);
 }
 
 function pickIndex(buttons, help) {
+  let barUp = 0;
   for (let up = 1; up <= MAX_UP; up++) {
     const bars = groupsAt(buttons, up);
     if (!bars.length) continue;
+    if (!barUp) barUp = up;
     if (bars.length !== 1) throw new Error('자세 막대를 하나로 정하지 못했습니다 (' + bars.length + '개, 묶음 ' + up + '단계)');
-    const inBar = bars[0].filter(b => b.help === help && (up === 1 || inBarLikeGroup(buttons, b)));
+    const inBar = bars[0].filter(b => b.help === help && (up === barUp || inBarLikeGroup(buttons, b)));
     if (inBar.length > 1) throw new Error('자세 버튼을 하나로 정하지 못했습니다: ' + help + ' (' + inBar.length + '개, 묶음 ' + up + '단계)');
     if (inBar.length === 1) return buttons.indexOf(inBar[0]);
   }
