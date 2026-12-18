@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import getpass
 import json
 import os
 import plistlib
@@ -48,6 +49,8 @@ class FakeSim:
         # Duo 흉내: 펼침 여부·안쪽 방향(0 가로, 1 세로)
         self.duo_open = False
         self.duo_orient = 1
+        self.orient_glitch: list[int] = []  # 돌아가는 도중처럼 한 번씩 다르게 읽히는 방향
+        self.outer_landscape = False
         self.buttons = ["Closed", "Partially Open", "Open", "Rotate Right", "Home"]
         self.osa_error = ""
         self.session = "Aqua"
@@ -85,6 +88,11 @@ class FakeSim:
                 uid = os.getuid() if self.console == "me" else os.getuid() + 1
                 users = [{"kCGSSessionOnConsoleKey": True, "kCGSSessionUserIDKey": uid,
                           "kCGSSessionUserNameKey": self.console, "CGSSessionScreenIsLocked": self.locked}]
+                if self.console == "nouid":  # uid 키 없음 → 이름(getpass)으로 비교
+                    users = [{"kCGSSessionOnConsoleKey": True, "kCGSSessionUserNameKey": getpass.getuser(),
+                              "CGSSessionScreenIsLocked": False}]
+            if self.console == "nokey":  # IOConsoleUsers 키가 없음 → launchctl 대비책
+                return self.cp(cmd, out=plistlib.dumps({"Other": 1}).decode())
             return self.cp(cmd, out=plistlib.dumps({"IOConsoleUsers": users}).decode())
         if cmd[0] == "osascript":
             res = self.osa(cmd)
@@ -165,9 +173,10 @@ class FakeSim:
             if u in self.fail_screens:
                 return self.cp(cmd, err="boom", rc=1)
             if u == DUO and display == "primary-1":
-                w, h = (2853, 2007) if self.duo_orient == 0 else (2007, 2853)
+                o = self.orient_glitch.pop(0) if self.orient_glitch else self.duo_orient
+                w, h = (2853, 2007) if o == 0 else (2007, 2853)
             elif u == DUO:
-                w, h = 1398, 2034
+                w, h = (2034, 1398) if self.outer_landscape else (1398, 2034)
             else:
                 w, h = 1206, 2622
             out.write_bytes(png_bytes(w, h))
@@ -649,6 +658,22 @@ class DuoTest(Base):
             dr.duo_set(self.run_dir, DUO, "open")
         self.assertFalse(dr.lock_path("devicehub").exists())  # 실패해도 잠금을 푼다
 
+    def test_orientation_glitch_is_ignored(self):
+        # 한 번 틀리게 읽힌 방향(애니메이션 도중)으로 버튼을 누르지 않는다
+        dr.state_save(self.run_dir, [DUO]); dr.state_prepare(self.run_dir)
+        self.sim.duo_orient = 0
+        self.sim.orient_glitch = [1]
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "open"), "primary-1")
+        self.assertNotIn("Rotate Right", self.presses())
+
+    def test_closed_outer_landscape_refused(self):
+        # 닫힘 뒤 바깥 화면이 가로면 찍지 않고 멈춘다 (2026-12-18 실측: 검은 가로 사진)
+        dr.state_save(self.run_dir, [DUO]); dr.state_prepare(self.run_dir)
+        self.sim.outer_landscape = True
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, DUO, "closed")
+        self.assertIn("가로", str(e.exception))
+
     def test_restore(self):
         self.sim.duo_orient = 1
         dr.duo_restore(self.run_dir, DUO)
@@ -690,7 +715,7 @@ class DuoTest(Base):
 
     def test_gui_check_falls_back_to_launchctl(self):
         # ioreg를 읽지 못하거나 plist가 깨지면 예전 판정(Aqua 세션)으로 (PR #70 S6)
-        for console in (None, "garbage"):
+        for console in (None, "garbage", "nokey"):
             self.sim.console = console
             self.sim.session = "Aqua"
             self.assertIn("Partially Open", dr.duo_buttons(DUO))
@@ -717,6 +742,22 @@ class DuoTest(Base):
                 dr.duo_buttons(DUO)
             self.assertEqual(e.exception.code, 5)
             self.assertIn("권한", str(e.exception))
+
+    def test_generic_not_allowed_is_not_permission(self):
+        # "접근이 허용되지 않습니다"(-10003)·"사용자 상호 작용이 허용되지 않습니다"(-1713)는 권한 문제가 아니다 (PR #70 W5)
+        for err in ("execution error: Error: Error: Can’t set rows.at(3).selected to true. Access not allowed. (-10003)",
+                    "execution error: 행을 true(으)로 설정할 수 없습니다. 접근이 허용되지 않습니다. (-10003)",
+                    "execution error: 사용자 상호 작용이 허용되지 않습니다. (-1713)"):
+            self.sim.osa_error = err
+            with self.assertRaises(dr.DRError) as e:
+                dr.duo_buttons(DUO)
+            self.assertNotIn("권한", str(e.exception))
+
+    def test_name_fallback_without_uid(self):
+        # ioreg에 uid 키가 없으면 이름으로 본다
+        self.sim.session = "Background"
+        self.sim.console = "nouid"
+        self.assertIn("Partially Open", dr.duo_buttons(DUO))
 
     def test_osa_server_error(self):
         self.sim.osa_error = "execution error: (-10810)"
@@ -877,6 +918,24 @@ class DuoPostureJXATest(unittest.TestCase):
         self.assertEqual(cp.stdout.strip(), "1", cp.stderr)
         cp = self.jxa("pick", "Closed", btns)
         self.assertEqual(cp.stdout.strip(), "2", cp.stderr)
+
+    def test_bar_list_excludes_same_depth_neighbors(self):
+        # 같은 깊이의 다른 영역 버튼(Library)은 duo buttons에 섞지 않는다 (PR #70 S6')
+        cp = self.jxa("bar", "-", self.real() + [self.b([0, 0, 0, 1, 0, 0], "Library")])
+        self.assertNotIn("Library", cp.stdout, cp.stderr)
+        self.assertIn("Rotate Right", cp.stdout)
+
+    def test_far_target_refused(self):
+        # 막대에서 Rotate Right가 숨었을 때 먼 곳의 같은 이름 버튼을 누르지 않는다 (PR #70 S7)
+        btns = [x for x in self.real() if x["help"] != "Rotate Right"] + [self.b([0, 0, 0, 2, 1, 4], "Rotate Right")]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertNotEqual(cp.returncode, 0, cp.stdout)
+
+    def test_bar_list_undetermined_still_lists(self):
+        # 막대를 정하지 못해도 진단용으로 이름을 보여 준다 (PR #70 N7)
+        cp = self.jxa("bar", "-", [self.b(self.BAR + [7], "Closed"), self.b(self.BAR + [5], "Rotate Right")])
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("막대 미확정", cp.stdout)
 
     def test_each_button_wrapped_in_group(self):
         btns = [self.b(self.BAR + [i, 0], h) for i, h in ((5, "Rotate Right"), (7, "Closed"), (9, "Open"))]

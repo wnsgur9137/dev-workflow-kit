@@ -13,11 +13,17 @@
 //     같은 부모의 앞 형제가 기기 화면의 접근성 트리라, 깊이 우선으로 돌면 닫힘 자세에서 끝나지 않는다 → barLevel(너비 우선).
 //   - 버튼 하나 누르는 데 약 2초. 닫힘이면 안쪽 화면(primary-1)은 검은 화면, 펼침이면 안쪽이 가로(2853×2007)로 켜진다.
 //   - Mac 화면이 잠기면 Device Hub 창이 접근성에서 사라진다(windows 0개, -1719 "유효하지 않은 인덱스").
+//   - 다른 기기(iPhone 18 Pro)가 선택된 창에서 사이드바 행을 찾아 Duo로 바꾸는 데 약 18초(너비 우선).
+//   - 자세 10번 전환(시작 자세를 바꿔 가며) 모두 크기·밝기 정상, 전환 하나에 15~50초(라이트 촬영 포함).
 //   - Xcode 27에는 Simulator 앱이 없고 Device Hub가 기기 창을 띄운다. 텐트 자세 버튼은 여전히 없다.
 
 const ALLOWED = ['Closed', 'Partially Open', 'Open', 'Rotate Right'];
 const DEADLINE_MS = 40000;  // design_review.py가 60초에 끊기 전에, 무엇을 찾다 멈췄는지 알 수 있게 먼저 멈춘다
 const T0 = Date.now();
+
+function checkTime(what) {
+  if (Date.now() - T0 > DEADLINE_MS) throw new Error('시간 초과(' + DEADLINE_MS / 1000 + '초): ' + what);
+}
 
 function roleOf(k) { try { return k.role() || ''; } catch (x) { return ''; } }
 function helpOf(k) { try { return k.help() || ''; } catch (x) { return ''; } }
@@ -25,20 +31,22 @@ function helpOf(k) { try { return k.help() || ''; } catch (x) { return ''; } }
 // 단계별 너비 우선 탐색. 깊이 우선으로 돌면 막대보다 앞선 형제인 기기 화면의 접근성 트리
 // (닫힘 자세에서 그룹 수십 개, 하나에 1초 넘게 걸림)를 끝까지 돌아 끝나지 않는다(2026-12-18 실측, Xcode 27.3).
 // onLevel(그 단계의 노드들)이 값을 돌려주면 멈춘다. 노드는 창에서의 형제 인덱스 경로(path)를 가진다.
-// 자식이 40개를 넘는 노드는 그 자식들을 그 단계에서는 보되 더 내려가지 않는다(큰 목록·화면 트리).
+// 자식이 40개를 넘는 노드는 그 자식들을 그 단계에서는 보되 더 내려가지 않는다(큰 목록·화면 트리). 창 바로 아래는 예외.
 function bfs(root, maxDepth, what, onLevel, skipRoles) {
   let level = [{ e: root, path: [] }];
   for (let d = 0; d < maxDepth && level.length; d++) {
     const next = [];
     const nodes = [];
     for (const n of level) {
-      if (Date.now() - T0 > DEADLINE_MS) throw new Error('시간 초과(' + DEADLINE_MS / 1000 + '초): ' + what);
+      checkTime(what);
       let kids = [];
       try { kids = n.e.uiElements(); } catch (x) { continue; }
+      if (d > 0 && kids.length > 200) continue;  // 아주 큰 목록은 그 단계에서도 보지 않는다(역할 읽기만 수백 번)
       kids.forEach((k, i) => {
-        const node = { e: k, path: n.path.concat([i]), role: roleOf(k) };
+        checkTime(what);
+        const node = { e: k, path: n.path.concat([i]), role: roleOf(k), parentRole: n.role || '' };
         nodes.push(node);
-        if (kids.length <= 40 && !(skipRoles && skipRoles.test(node.role))) next.push(node);
+        if ((d === 0 || kids.length <= 40) && !(skipRoles && skipRoles.test(node.role))) next.push(node);
       });
     }
     const r = onLevel(nodes);
@@ -66,7 +74,8 @@ function hubWindow(device) {
     // 사이드바 행(실측 깊이 8)을 너비 우선으로 찾는다 — 깊이 우선이면 기기 화면 트리를 먼저 돌 수 있다.
     const row = bfs(w, 10, '사이드바에서 기기 행 찾기', nodes => {
       for (const n of nodes) {
-        if (n.role !== 'AXRow') continue;
+        // 사이드바 목록의 행만 본다 — 기기 화면(앱) 안 표의 행을 선택하면 검토 대상 앱의 상태가 바뀐다
+        if (n.role !== 'AXRow' || !/AXOutline|AXTable/.test(n.parentRole)) continue;
         try {
           if (n.e.entireContents().some(c => { try { return (c.value() || '') === device; } catch (x) { return false; } })) return n.e;
         } catch (x) {}
@@ -113,10 +122,13 @@ function groupsAt(buttons, up) {
   }).map(k => groups[k]);
 }
 
-// 누를 버튼의 buttons 안 위치. 가장 가까운 묶음부터 넓히고, 막대가 정확히 하나이고 그 안에 목표가 정확히 하나일 때만.
-// 목표가 막대 묶음에 없으면 넓힌다(Rotate Right가 이웃 그룹에 있는 레이아웃). 넓혀도 "정확히 하나"를 요구한다.
+// 누를 버튼의 buttons 안 위치. 가장 가까운 묶음(up=1)부터 넓히고, 막대가 정확히 하나이고 그 안에 목표가 정확히 하나일 때만.
+// 목표가 막대 묶음에 없으면 한 단계만 넓힌다(Rotate Right가 이웃 그룹에 있는 레이아웃·버튼마다 그룹으로 감싼 레이아웃).
+// 3단계까지 넓히면 막대 밖 먼 곳의 같은 이름 버튼을 고를 수 있어 넓히지 않는다.
+const MAX_UP = 2;
+
 function pickIndex(buttons, help) {
-  for (let up = 1; up <= 3; up++) {
+  for (let up = 1; up <= MAX_UP; up++) {
     const bars = groupsAt(buttons, up);
     if (!bars.length) continue;
     if (bars.length !== 1) throw new Error('자세 막대를 하나로 정하지 못했습니다 (' + bars.length + '개, 묶음 ' + up + '단계)');
@@ -127,17 +139,27 @@ function pickIndex(buttons, help) {
   throw new Error('자세 막대에서 버튼을 찾지 못했습니다: ' + help);
 }
 
-// 막대 묶음의 버튼 이름들 — 막대가 하나로 정해지는 가장 넓은 묶음(최대 3단계)을 쓴다. 툴바 버튼은 섞지 않는다.
+// 막대 묶음의 버튼 이름들. 가장 좁은 막대 묶음을 쓰고, 정한 네 버튼 중 빠진 것만 한 단계 넓힌 묶음에서 더한다
+// (같은 깊이의 다른 영역 버튼은 섞지 않는다). 막대를 정하지 못하면 진단용으로 그 단계 이름을 "(막대 미확정)"과 함께 보여 준다.
 function barHelps(buttons) {
-  let best = null;
-  for (let up = 1; up <= 3; up++) {
-    const bars = groupsAt(buttons, up);
-    if (bars.length === 1) best = bars[0];
-    else if (bars.length > 1) break;
-  }
-  if (!best) throw new Error('자세 막대를 하나로 정하지 못했습니다');
   const names = [];
-  for (const b of best) if (names.indexOf(b.help) < 0) names.push(b.help);
+  const add = h => { if (names.indexOf(h) < 0) names.push(h); };
+  let bar = null;
+  let up = 1;
+  for (; up <= MAX_UP; up++) {
+    const bars = groupsAt(buttons, up);
+    if (bars.length === 1) { bar = bars[0]; break; }
+    if (bars.length > 1) break;
+  }
+  if (!bar) {
+    buttons.forEach(b => add(b.help));
+    return ['(막대 미확정)'].concat(names);
+  }
+  bar.forEach(b => add(b.help));
+  if (up < MAX_UP) {
+    const wider = groupsAt(buttons, up + 1);
+    if (wider.length === 1) wider[0].forEach(b => { if (ALLOWED.indexOf(b.help) >= 0) add(b.help); });
+  }
   return names;
 }
 

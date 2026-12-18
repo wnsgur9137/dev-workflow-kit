@@ -625,7 +625,7 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
 
 # ---------------------------------------------------------------- Duo 자세
 
-NO_CONSOLE: dict = {}  # ioreg는 읽었지만 화면 앞 세션이 없음(로그인 창·사용자 전환 중)
+NO_CONSOLE: dict = {"no_console": True}  # 표지(같은 객체인지 is로 본다): ioreg는 읽었지만 화면 앞 세션이 없음(로그인 창·사용자 전환 중)
 
 
 def _console_session() -> dict | None:
@@ -640,7 +640,10 @@ def _console_session() -> dict | None:
         return None
     if not isinstance(root, dict):
         return None
-    for u in root.get("IOConsoleUsers") or []:
+    users = root.get("IOConsoleUsers")
+    if not isinstance(users, list):  # 구조가 다른 macOS — 판정하지 않고 launchctl로
+        return None
+    for u in users:
         if isinstance(u, dict) and u.get("kCGSSessionOnConsoleKey"):
             return u
     return NO_CONSOLE
@@ -673,7 +676,8 @@ def gui_check() -> None:
 
 # 손쉬운 사용 권한 오류 문구. -1719는 "권한 없음"과 "유효하지 않은 인덱스(창 없음)"가 함께 쓰는 코드라 문구로 가른다.
 # 한국어 System Events: "…에 보조 접근이 허용되지 않습니다." · "보조 기기에 대한 연결이 비활성화되었습니다."
-_PERMISSION_RE = re.compile(r"\(-25211\)|assistive|not allowed|보조 (접근|기기)|손쉬운 사용|허용되지 않", re.I)
+# "not allowed"·"허용되지 않"만으로는 가르지 않는다 — "Access not allowed"(-10003)·"사용자 상호 작용이 허용되지 않습니다"(-1713)는 권한 문제가 아니다.
+_PERMISSION_RE = re.compile(r"\(-25211\)|assistive|보조 (접근|기기)|손쉬운 사용", re.I)
 
 
 def _jxa(device_name: str, action: str, arg: str = "") -> subprocess.CompletedProcess:
@@ -725,18 +729,30 @@ def _press(name: str, button: str) -> None:
     time.sleep(float(os.environ.get("DR_POSTURE_WAIT", "3")))
 
 
-def _inner_orientation(run: Path, udid: str) -> int:
-    """펼친 상태의 안쪽 화면이 가로면 0, 세로면 1. 버튼을 눌렀다는 사실 대신 찍은 이미지로 판정한다.
-    좌·우(또는 위·아래) 어느 쪽으로 돌았는지는 크기로 알 수 없다."""
-    tmp = run / "shots" / f".orientation-{os.getpid()}.png"
+def _screen_size(run: Path, udid: str, display: str) -> tuple[int, int]:
+    tmp = run / "shots" / f".probe-{display}-{os.getpid()}.png"
     try:
-        cp = simctl("io", udid, "screenshot", "--display=primary-1", str(tmp), timeout=20, check=False)
+        cp = simctl("io", udid, "screenshot", f"--display={display}", str(tmp), timeout=20, check=False)
         if cp.returncode != 0 or not tmp.exists():
-            raise DRError("안쪽 화면을 찍지 못했습니다")
-        w, h = png_size(tmp)
+            raise DRError(f"{display} 화면을 찍지 못했습니다")
+        return png_size(tmp)
     finally:
         tmp.unlink(missing_ok=True)
-    return 0 if w > h else 1
+
+
+def _inner_orientation(run: Path, udid: str) -> int:
+    """펼친 상태의 안쪽 화면이 가로면 0, 세로면 1. 버튼을 눌렀다는 사실 대신 찍은 이미지로 판정한다.
+    좌·우(또는 위·아래) 어느 쪽으로 돌았는지는 크기로 알 수 없다. 돌아가는 도중에 찍으면 틀리게 읽을 수 있어
+    1초 간격으로 두 번 같게 읽힐 때만 믿는다(2026-12-18 실측에서 닫힘 사진이 검은 가로 화면으로 찍힌 일이 있음)."""
+    last = None
+    for _ in range(5):
+        w, h = _screen_size(run, udid, "primary-1")
+        o = 0 if w > h else 1
+        if o == last:
+            return o
+        last = o
+        time.sleep(1)
+    raise DRError("안쪽 화면 방향이 안정되지 않습니다")
 
 
 def _rotate_to(run: Path, udid: str, name: str, want: int) -> None:
@@ -760,6 +776,9 @@ def duo_set(run: Path, udid: str, posture: str) -> str:
         if posture == "closed":
             _rotate_to(run, udid, name, 0)
             _press(name, "Closed")
+            w, h = _screen_size(run, udid, "primary")
+            if w > h:  # 닫힘은 세로로 찍는다 — 가로면 자세가 예상과 달라 그대로 찍지 않는다
+                raise DRError(f"닫힘 뒤 바깥 화면이 가로입니다({w}×{h}) — 자세를 확인하고 다시 하세요")
             return "primary"
         _rotate_to(run, udid, name, 1 if posture.startswith("rot") else 0)
         if posture.endswith("half"):
