@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 import datetime as dt
-import getpass
 import json
 import os
 import plistlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -77,8 +77,14 @@ class FakeSim:
         if cmd[0] == "ioreg":
             if self.console is None:  # ioreg를 못 읽음 → launchctl 판정으로
                 return self.cp(cmd, rc=1)
-            users = [{"kCGSSessionOnConsoleKey": True, "kCGSSessionUserNameKey": self.console,
-                      "CGSSessionScreenIsLocked": self.locked}]
+            if self.console == "garbage":
+                return self.cp(cmd, out="not a plist")
+            if self.console == "":  # 화면 앞 세션 없음(로그인 창·사용자 전환 중)
+                users = [{"kCGSSessionOnConsoleKey": False, "kCGSSessionUserIDKey": os.getuid()}]
+            else:
+                uid = os.getuid() if self.console == "me" else os.getuid() + 1
+                users = [{"kCGSSessionOnConsoleKey": True, "kCGSSessionUserIDKey": uid,
+                          "kCGSSessionUserNameKey": self.console, "CGSSessionScreenIsLocked": self.locked}]
             return self.cp(cmd, out=plistlib.dumps({"IOConsoleUsers": users}).decode())
         if cmd[0] == "osascript":
             res = self.osa(cmd)
@@ -664,11 +670,11 @@ class DuoTest(Base):
         self.sim.session = "Aqua"
 
     def test_gui_check_console_and_lock(self):
-        # 백그라운드 세션이어도 콘솔 사용자가 나면 GUI를 다룰 수 있다 (2026-12-18 실측)
+        # 백그라운드 세션이어도 화면 앞 사용자가 나면 GUI를 다룰 수 있다 (2026-12-18 실측)
         self.sim.session = "Background"
-        self.sim.console = getpass.getuser()
+        self.sim.console = "me"
         self.assertIn("Partially Open", dr.duo_buttons(DUO))
-        for console, locked, word in (("root", False, "로그인"), (getpass.getuser(), True, "잠겨")):
+        for console, locked, word in (("someone", False, "다른 사용자"), ("me", True, "잠겨"), ("", False, "로그인한 사용자가 없")):
             self.sim.console, self.sim.locked = console, locked
             n = len(self.sim.calls)
             with self.assertRaises(dr.DRError) as e:
@@ -676,10 +682,22 @@ class DuoTest(Base):
             self.assertEqual(e.exception.code, 5)
             self.assertIn(word, str(e.exception))
             self.assertFalse(any(c[0] == "osascript" for c in self.sim.calls[n:]))  # 누르지 않는다
-        # Aqua여도 화면이 잠기면 멈춘다
-        self.sim.session = "Aqua"
-        with self.assertRaises(dr.DRError):
-            dr.duo_buttons(DUO)
+            if console == "":  # 화면 앞 세션이 없으면 Aqua 세션이어도 launchctl로 넘어가지 않는다 (PR #70 W2)
+                self.sim.session = "Aqua"
+                with self.assertRaises(dr.DRError):
+                    dr.duo_buttons(DUO)
+                self.sim.session = "Background"
+
+    def test_gui_check_falls_back_to_launchctl(self):
+        # ioreg를 읽지 못하거나 plist가 깨지면 예전 판정(Aqua 세션)으로 (PR #70 S6)
+        for console in (None, "garbage"):
+            self.sim.console = console
+            self.sim.session = "Aqua"
+            self.assertIn("Partially Open", dr.duo_buttons(DUO))
+            self.sim.session = "Background"
+            with self.assertRaises(dr.DRError) as e:
+                dr.duo_buttons(DUO)
+            self.assertEqual(e.exception.code, 5)
 
     def test_window_missing_is_not_permission(self):
         # -1719는 권한 없음과 "유효하지 않은 인덱스"(창 없음)가 함께 쓴다 — 창 없음을 권한으로 안내하지 않는다
@@ -689,6 +707,16 @@ class DuoTest(Base):
         self.assertEqual(e.exception.code, 5)
         self.assertIn("Device Hub 창", str(e.exception))
         self.assertNotIn("권한", str(e.exception))
+
+    def test_korean_permission_error(self):
+        # 한국어 System Events의 권한 문구는 "assistive"·"손쉬운 사용"이 없다 (PR #70 W1)
+        for err in ("execution error: System Events에 오류 발생: osascript에 보조 접근이 허용되지 않습니다. (-1719)",
+                    "execution error: 보조 기기에 대한 연결이 비활성화되었습니다. (-25211)"):
+            self.sim.osa_error = err
+            with self.assertRaises(dr.DRError) as e:
+                dr.duo_buttons(DUO)
+            self.assertEqual(e.exception.code, 5)
+            self.assertIn("권한", str(e.exception))
 
     def test_osa_server_error(self):
         self.sim.osa_error = "execution error: (-10810)"
@@ -795,6 +823,65 @@ class ContrastTest(unittest.TestCase):
         finally:
             os.unlink(f.name)
 
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("osascript"), "osascript(JXA)가 있는 macOS에서만")
+class DuoPostureJXATest(unittest.TestCase):
+    """duo_posture.js의 판정(pickIndex·barHelps)을 실제 osascript로 부른다. System Events는 쓰지 않는다 (PR #70 S5)."""
+
+    BAR = [0, 0, 0, 0, 3]
+
+    def jxa(self, action, help_, buttons):
+        cmd = ["osascript", "-l", "JavaScript", str(Path(__file__).resolve().parent / "duo_posture.js"), "-", action, help_, json.dumps(buttons)]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+
+    def b(self, path, help_):
+        return {"path": path, "help": help_}
+
+    def real(self):  # 2026-12-18 실측 구조
+        return [self.b(self.BAR + [i], h) for i, h in
+                ((2, "Home"), (3, "Screenshot"), (4, "Record Screen"), (5, "Rotate Right"),
+                 (7, "Closed"), (8, "Partially Open"), (9, "Open"))]
+
+    def test_real_layout(self):
+        btns = self.real()
+        for i, x in enumerate(btns):
+            if x["help"] in ("Closed", "Partially Open", "Open", "Rotate Right"):
+                cp = self.jxa("pick", x["help"], btns)
+                self.assertEqual(cp.stdout.strip(), str(i), cp.stderr)
+        cp = self.jxa("bar", "-", btns)
+        self.assertEqual(cp.stdout.split(), "Home Screenshot Record Screen Rotate Right Closed Partially Open Open".split())
+
+    def test_two_bars_refused(self):
+        other = [self.b([0, 0, 0, 1, 0, i], h) for i, h in ((0, "Closed"), (1, "Open"))]
+        cp = self.jxa("pick", "Open", self.real() + other)
+        self.assertNotEqual(cp.returncode, 0)
+        self.assertIn("하나로 정하지 못했습니다", cp.stderr)
+
+    def test_duplicate_target_refused(self):
+        cp = self.jxa("pick", "Open", self.real() + [self.b(self.BAR + [12], "Open")])
+        self.assertNotEqual(cp.returncode, 0)
+        self.assertIn("Open (2개", cp.stderr)
+
+    def test_missing_target_refused(self):
+        btns = [x for x in self.real() if x["help"] != "Rotate Right"]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertNotEqual(cp.returncode, 0)
+        self.assertIn("찾지 못했습니다", cp.stderr)
+
+    def test_split_groups_widen(self):
+        # Home·Rotate Right 묶음과 자세 묶음이 그룹으로 나뉜 레이아웃: Rotate Right는 한 단계 넓혀 찾는다 (PR #70 S1)
+        btns = [self.b(self.BAR + [0, i], h) for i, h in ((0, "Home"), (1, "Rotate Right"))] + \
+               [self.b(self.BAR + [1, i], h) for i, h in ((0, "Closed"), (1, "Partially Open"), (2, "Open"))]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertEqual(cp.stdout.strip(), "1", cp.stderr)
+        cp = self.jxa("pick", "Closed", btns)
+        self.assertEqual(cp.stdout.strip(), "2", cp.stderr)
+
+    def test_each_button_wrapped_in_group(self):
+        btns = [self.b(self.BAR + [i, 0], h) for i, h in ((5, "Rotate Right"), (7, "Closed"), (9, "Open"))]
+        cp = self.jxa("pick", "Open", btns)
+        self.assertEqual(cp.stdout.strip(), "2", cp.stderr)
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,28 +16,39 @@
 //   - Xcode 27에는 Simulator 앱이 없고 Device Hub가 기기 창을 띄운다. 텐트 자세 버튼은 여전히 없다.
 
 const ALLOWED = ['Closed', 'Partially Open', 'Open', 'Rotate Right'];
+const DEADLINE_MS = 40000;  // design_review.py가 60초에 끊기 전에, 무엇을 찾다 멈췄는지 알 수 있게 먼저 멈춘다
+const T0 = Date.now();
 
-function walk(e, d, test, skipLists, acc) {
-  if (d > 9) return null;
-  let kids = [];
-  try { kids = e.uiElements(); } catch (x) { return null; }
-  for (const k of kids) {
-    if (test(k)) { if (acc) acc.push(k); else return k; }
-  }
-  for (const k of kids) {
-    let r = '';
-    try { r = k.role(); } catch (x) {}
-    if (skipLists && /AXScrollArea|AXOutline|AXTable|AXWebArea|AXList/.test(r)) continue;
-    let n = 0;
-    try { n = k.uiElements().length; } catch (x) {}
-    if (skipLists && n > 40) continue;
-    const f = walk(k, d + 1, test, skipLists, acc);
-    if (f && !acc) return f;
+function roleOf(k) { try { return k.role() || ''; } catch (x) { return ''; } }
+function helpOf(k) { try { return k.help() || ''; } catch (x) { return ''; } }
+
+// 단계별 너비 우선 탐색. 깊이 우선으로 돌면 막대보다 앞선 형제인 기기 화면의 접근성 트리
+// (닫힘 자세에서 그룹 수십 개, 하나에 1초 넘게 걸림)를 끝까지 돌아 끝나지 않는다(2026-12-18 실측, Xcode 27.3).
+// onLevel(그 단계의 노드들)이 값을 돌려주면 멈춘다. 노드는 창에서의 형제 인덱스 경로(path)를 가진다.
+// 자식이 40개를 넘는 노드는 그 자식들을 그 단계에서는 보되 더 내려가지 않는다(큰 목록·화면 트리).
+function bfs(root, maxDepth, what, onLevel, skipRoles) {
+  let level = [{ e: root, path: [] }];
+  for (let d = 0; d < maxDepth && level.length; d++) {
+    const next = [];
+    const nodes = [];
+    for (const n of level) {
+      if (Date.now() - T0 > DEADLINE_MS) throw new Error('시간 초과(' + DEADLINE_MS / 1000 + '초): ' + what);
+      let kids = [];
+      try { kids = n.e.uiElements(); } catch (x) { continue; }
+      kids.forEach((k, i) => {
+        const node = { e: k, path: n.path.concat([i]), role: roleOf(k) };
+        nodes.push(node);
+        if (kids.length <= 40 && !(skipRoles && skipRoles.test(node.role))) next.push(node);
+      });
+    }
+    const r = onLevel(nodes);
+    if (r) return r;
+    level = next;
   }
   return null;
 }
 
-// 창 제목이 정확히 그 기기인지: 이름 그대로이거나, 이름 뒤가 구분 기호로 시작할 때(예: "iPhone Duo — iOS 27.2", "iPhone Duo (27.2)").
+// 창 제목이 정확히 그 기기인지: 이름 그대로이거나, 이름 뒤가 구분 기호로 시작할 때(예: "iPhone Duo – iOS 27.2", "iPhone Duo (27.2)").
 // "iPhone Duo Max" 같은 다른 기기는 통과시키지 않는다.
 function titleIs(w, device) {
   const t = w.name() || '';
@@ -52,11 +63,16 @@ function hubWindow(device) {
   if (p.windows.length === 0) throw new Error('Device Hub 창이 없습니다 (화면이 잠겼거나 창이 닫힘 — File → New Window)');
   const w = p.windows[0];
   if (!titleIs(w, device)) {
-    const row = walk(w, 0, k => {
-      try {
-        return k.role() === 'AXRow' && k.entireContents().some(c => { try { return (c.value() || '') === device; } catch (x) { return false; } });
-      } catch (x) { return false; }
-    }, false, null);
+    // 사이드바 행(실측 깊이 8)을 너비 우선으로 찾는다 — 깊이 우선이면 기기 화면 트리를 먼저 돌 수 있다.
+    const row = bfs(w, 10, '사이드바에서 기기 행 찾기', nodes => {
+      for (const n of nodes) {
+        if (n.role !== 'AXRow') continue;
+        try {
+          if (n.e.entireContents().some(c => { try { return (c.value() || '') === device; } catch (x) { return false; } })) return n.e;
+        } catch (x) {}
+      }
+      return null;
+    }, null);
     if (!row) throw new Error('Device Hub에서 기기를 찾지 못했습니다: ' + device);
     row.selected = true;
     delay(2);
@@ -65,71 +81,83 @@ function hubWindow(device) {
   return w;
 }
 
-// 자세 막대 찾기 — 단계별 너비 우선 탐색. 깊이 우선으로 돌면 막대보다 앞선 형제인 기기 화면의 접근성 트리
-// (닫힘 자세에서 그룹 수십 개, 하나에 1초 넘게 걸림)를 끝까지 돌아 끝나지 않는다(2026-12-18 실측, Xcode 27.3).
-// Closed 버튼이 처음 나온 단계까지만 보고 멈춘다. 각 노드는 창에서의 형제 인덱스 경로를 가진다.
+// 자세 막대가 있는 단계의 버튼들. Closed 버튼이 처음 나온 단계에서 멈춘다(실측 깊이 6이라 8단계까지만 본다).
 // 실측 구조: 창/0/0/0/0/3 아래 형제 10개 — Home·Screenshot·Record Screen·Rotate Right·(구분)·Closed·Partially Open·Open.
 function barLevel(w) {
-  let level = [{ e: w, path: [] }];
-  const seen = [];
-  for (let d = 0; d < 10 && level.length; d++) {
-    const next = [];
+  const r = bfs(w, 8, '자세 막대(Closed 버튼) 찾기', nodes => {
     const buttons = [];
-    for (const n of level) {
-      let kids = [];
-      try { kids = n.e.uiElements(); } catch (x) { continue; }
-      if (d > 0 && kids.length > 40) continue;
-      kids.forEach((k, i) => {
-        let r = '';
-        try { r = k.role(); } catch (x) { return; }
-        const node = { e: k, path: n.path.concat([i]) };
-        if (r === 'AXButton') {
-          let h = '';
-          try { h = k.help() || ''; } catch (x) {}
-          if (h) { node.help = h; buttons.push(node); if (seen.indexOf(h) < 0) seen.push(h); }
-        }
-        if (!/AXScrollArea|AXOutline|AXTable|AXWebArea|AXList/.test(r)) next.push(node);
-      });
+    for (const n of nodes) {
+      if (n.role !== 'AXButton') continue;
+      const h = helpOf(n.e);
+      if (h) { n.help = h; buttons.push(n); }
     }
-    if (buttons.some(b => b.help === 'Closed')) return { buttons: buttons, seen: seen };
-    level = next;
+    return buttons.some(b => b.help === 'Closed') ? buttons : null;
+  }, /AXScrollArea|AXOutline|AXTable|AXWebArea|AXList/);
+  if (!r) throw new Error('Device Hub에서 자세 막대(Closed 버튼)를 찾지 못했습니다');
+  return r;
+}
+
+// ---- 판정(순수 함수, 테스트는 `pick`·`bar` 동작으로 부른다) ----
+// buttons: [{path:[...], help}] — 한 단계의 버튼들. 조상 경로를 1~3단계 올려 묶고, Closed·Open이 함께 있는 묶음을 막대로 본다.
+
+function groupsAt(buttons, up) {
+  const groups = {};
+  for (const b of buttons) {
+    if (b.path.length < up) continue;
+    const key = b.path.slice(0, b.path.length - up).join('/');
+    (groups[key] = groups[key] || []).push(b);
   }
-  throw new Error('Device Hub에서 자세 막대(Closed 버튼)를 찾지 못했습니다');
+  return Object.keys(groups).filter(k => {
+    const hs = groups[k].map(b => b.help);
+    return hs.indexOf('Closed') >= 0 && hs.indexOf('Open') >= 0;
+  }).map(k => groups[k]);
+}
+
+// 누를 버튼의 buttons 안 위치. 가장 가까운 묶음부터 넓히고, 막대가 정확히 하나이고 그 안에 목표가 정확히 하나일 때만.
+// 목표가 막대 묶음에 없으면 넓힌다(Rotate Right가 이웃 그룹에 있는 레이아웃). 넓혀도 "정확히 하나"를 요구한다.
+function pickIndex(buttons, help) {
+  for (let up = 1; up <= 3; up++) {
+    const bars = groupsAt(buttons, up);
+    if (!bars.length) continue;
+    if (bars.length !== 1) throw new Error('자세 막대를 하나로 정하지 못했습니다 (' + bars.length + '개, 묶음 ' + up + '단계)');
+    const inBar = bars[0].filter(b => b.help === help);
+    if (inBar.length > 1) throw new Error('자세 버튼을 하나로 정하지 못했습니다: ' + help + ' (' + inBar.length + '개, 묶음 ' + up + '단계)');
+    if (inBar.length === 1) return buttons.indexOf(inBar[0]);
+  }
+  throw new Error('자세 막대에서 버튼을 찾지 못했습니다: ' + help);
+}
+
+// 막대 묶음의 버튼 이름들 — 막대가 하나로 정해지는 가장 넓은 묶음(최대 3단계)을 쓴다. 툴바 버튼은 섞지 않는다.
+function barHelps(buttons) {
+  let best = null;
+  for (let up = 1; up <= 3; up++) {
+    const bars = groupsAt(buttons, up);
+    if (bars.length === 1) best = bars[0];
+    else if (bars.length > 1) break;
+  }
+  if (!best) throw new Error('자세 막대를 하나로 정하지 못했습니다');
+  const names = [];
+  for (const b of best) if (names.indexOf(b.help) < 0) names.push(b.help);
+  return names;
 }
 
 function run(argv) {
-  const [device, action, help] = argv;
+  const [device, action, help, data] = argv;
+  // 판정만 시험한다(System Events를 쓰지 않음): pick <help> <JSON>, bar - <JSON>
+  if (action === 'pick') return String(pickIndex(JSON.parse(data), help));
+  if (action === 'bar') return barHelps(JSON.parse(data)).join('\n');
   if (!device || !action) throw new Error('사용: duo_posture.js <기기 이름> list|press <버튼>');
+  if (action === 'press' && ALLOWED.indexOf(help) < 0) throw new Error('정하지 않은 버튼은 누르지 않습니다: ' + help);
   const w = hubWindow(device);
-  if (action === 'list') {
-    return barLevel(w).seen.join('\n');
-  }
+  const buttons = barLevel(w);
+  if (action === 'list') return barHelps(buttons).join('\n');
   if (action === 'press') {
-    if (ALLOWED.indexOf(help) < 0) throw new Error('정하지 않은 버튼은 누르지 않습니다: ' + help);
-    // 같은 help의 다른 버튼(예: 상세 영역의 "Open")을 누르지 않게, 조상 3단계 안에서 자세 막대를 가진 버튼만 고른다.
-    // 자세 막대 = 그 조상 아래(같은 단계)에 Closed·Open 버튼이 있고, 누를 help의 버튼이 정확히 하나.
-    // 가장 가까운 단계부터 넓히고, 막대가 정확히 하나일 때만 누른다. Rotate Right는 자세에 따라 숨을 수 있어 요구하지 않는다.
-    const buttons = barLevel(w).buttons;
-    for (let up = 1; up <= 3; up++) {
-      const groups = {};
-      for (const b of buttons) {
-        if (b.path.length < up) continue;
-        const key = b.path.slice(0, b.path.length - up).join('/');
-        (groups[key] = groups[key] || []).push(b);
-      }
-      const bars = Object.keys(groups).filter(k => {
-        const hs = groups[k].map(b => b.help);
-        return hs.indexOf('Closed') >= 0 && hs.indexOf('Open') >= 0;
-      });
-      if (!bars.length) continue;
-      if (bars.length !== 1) throw new Error('자세 막대를 하나로 정하지 못했습니다 (' + bars.length + '개)');
-      const inBar = groups[bars[0]].filter(b => b.help === help);
-      if (inBar.length !== 1) throw new Error('자세 버튼을 하나로 정하지 못했습니다: ' + help + ' (' + inBar.length + '개)');
-      if (!titleIs(w, device)) throw new Error('누르기 직전 Device Hub 창이 바뀌었습니다: ' + w.name());
-      inBar[0].e.actions.byName('AXPress').perform();
-      return 'ok';
-    }
-    throw new Error('자세 막대를 찾지 못했습니다: ' + help);
+    const b = buttons[pickIndex(buttons, help)];
+    // 참조는 "부모의 몇 번째 버튼"이라, 찾은 뒤 형제가 바뀌면(Rotate Right가 나타나고 사라짐) 옆 버튼을 가리킬 수 있다 → 다시 확인
+    if (roleOf(b.e) !== 'AXButton' || helpOf(b.e) !== help) throw new Error('누르기 직전 자세 막대가 바뀌었습니다: ' + help);
+    if (!titleIs(w, device)) throw new Error('누르기 직전 Device Hub 창이 바뀌었습니다: ' + w.name());
+    b.e.actions.byName('AXPress').perform();
+    return 'ok';
   }
   throw new Error('모르는 동작: ' + action);
 }

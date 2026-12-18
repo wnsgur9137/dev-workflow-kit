@@ -625,8 +625,12 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
 
 # ---------------------------------------------------------------- Duo 자세
 
+NO_CONSOLE: dict = {}  # ioreg는 읽었지만 화면 앞 세션이 없음(로그인 창·사용자 전환 중)
+
+
 def _console_session() -> dict | None:
-    """콘솔(화면 앞) 세션 정보. ioreg의 IOConsoleUsers에서 콘솔에 있는 항목을 고른다. 읽지 못하면 None."""
+    """화면 앞(콘솔) 세션 정보. ioreg의 IOConsoleUsers에서 콘솔에 있는 항목을 고른다.
+    읽지 못하면 None, 읽었지만 화면 앞 세션이 없으면 NO_CONSOLE."""
     cp = run_cmd(["ioreg", "-n", "Root", "-d1", "-a"], timeout=10, check=False)
     if cp.returncode != 0 or not cp.stdout.strip():
         return None
@@ -634,16 +638,24 @@ def _console_session() -> dict | None:
         root = plistlib.loads(cp.stdout.encode())
     except Exception:
         return None
-    users = root.get("IOConsoleUsers") if isinstance(root, dict) else None
-    for u in users or []:
+    if not isinstance(root, dict):
+        return None
+    for u in root.get("IOConsoleUsers") or []:
         if isinstance(u, dict) and u.get("kCGSSessionOnConsoleKey"):
             return u
-    return None
+    return NO_CONSOLE
+
+
+def _is_me(con: dict) -> bool:
+    uid = con.get("kCGSSessionUserIDKey")
+    if isinstance(uid, int):  # 환경 변수(USER·LOGNAME)에 기대지 않는다
+        return uid == os.getuid()
+    return con.get("kCGSSessionUserNameKey") == getpass.getuser()
 
 
 def gui_check() -> None:
-    """이 사용자가 GUI에 로그인해 있고 화면이 잠기지 않았는지 본다. 아니면 DRError(5).
-    launchctl managername이 Background여도(터미널 앱·tmux 서버가 로그인 전에 떴을 때) 콘솔 사용자가 나면
+    """이 사용자가 화면 앞에 로그인해 있고 화면이 잠기지 않았는지 본다. 아니면 DRError(5).
+    launchctl managername이 Background여도(터미널 앱·tmux 서버가 로그인 전에 떴을 때) 화면 앞 사용자가 나면
     System Events·Device Hub를 다룰 수 있다. 화면이 잠기면 Device Hub 창이 접근성에서 사라진다(2026-12-18 실측)."""
     con = _console_session()
     if con is None:  # ioreg를 못 읽으면 예전 판정(Aqua 세션)으로
@@ -651,10 +663,17 @@ def gui_check() -> None:
         if cp.stdout.strip() != "Aqua":
             raise DRError("GUI 로그인 세션에서 실행해야 합니다(지금은 백그라운드 세션이라 Device Hub를 조작할 수 없음)", 5)
         return
-    if con.get("kCGSSessionUserNameKey") != getpass.getuser():
-        raise DRError("이 사용자로 GUI에 로그인해야 합니다(지금 화면 앞은 로그인 창이거나 다른 사용자)", 5)
+    if con is NO_CONSOLE:
+        raise DRError("화면 앞에 로그인한 사용자가 없습니다(로그인 창·사용자 전환 중) — 이 사용자로 로그인한 화면에서 하세요", 5)
+    if not _is_me(con):
+        raise DRError("이 사용자로 GUI에 로그인해야 합니다(지금 화면 앞은 다른 사용자)", 5)
     if con.get("CGSSessionScreenIsLocked"):
         raise DRError("Mac 화면이 잠겨 있습니다 — 잠금을 풀고 다시 하세요(잠기면 Device Hub 창을 다룰 수 없음)", 5)
+
+
+# 손쉬운 사용 권한 오류 문구. -1719는 "권한 없음"과 "유효하지 않은 인덱스(창 없음)"가 함께 쓰는 코드라 문구로 가른다.
+# 한국어 System Events: "…에 보조 접근이 허용되지 않습니다." · "보조 기기에 대한 연결이 비활성화되었습니다."
+_PERMISSION_RE = re.compile(r"\(-25211\)|assistive|not allowed|보조 (접근|기기)|손쉬운 사용|허용되지 않", re.I)
 
 
 def _jxa(device_name: str, action: str, arg: str = "") -> subprocess.CompletedProcess:
@@ -665,8 +684,7 @@ def _jxa(device_name: str, action: str, arg: str = "") -> subprocess.CompletedPr
     cp = run_cmd(cmd, timeout=60, check=False)
     if cp.returncode != 0:
         err = cp.stderr.strip()
-        # -1719는 "권한 없음"과 "유효하지 않은 인덱스(창 없음)"가 함께 쓰는 코드라 문구로 가른다
-        if "-25211" in err or "assistive" in err.lower() or "손쉬운 사용" in err:
+        if _PERMISSION_RE.search(err):
             raise DRError("손쉬운 사용 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용)", 5)
         if "Device Hub 창이 없습니다" in err or re.search(r"\(-1719\)", err):
             raise DRError("Device Hub 창을 찾지 못했습니다 — 화면 잠김을 풀거나 Device Hub에서 File → New Window", 5)
