@@ -5,9 +5,9 @@ tags: [workflow, command]
 
 # /workflow:design-review
 
-상위: [Home](../Home.md) · [README](../../README.md) · 설계: [ADR-012](../project/결정%20기록/ADR-012%20design-review%20화면%20검토.md) · 계획: [design-review 계획](../project/design-review%20계획.md)
+상위: [Home](../Home.md) · [README](../../README.md) · 설계: [ADR-012](../project/결정%20기록/ADR-012%20design-review%20화면%20검토.md) · macOS: [ADR-013](../project/결정%20기록/ADR-013%20design-review%20macOS%20앱.md) · 계획: [design-review 계획](../project/design-review%20계획.md)
 
-이 Mac의 **iOS 시뮬레이터 여러 대**에서 앱 화면을 라이트·다크·큰 글자(AX5)로 찍고, **화면 디자인·접근성·코드 일관성** 관점의 에이전트 셋으로 동시에 진단한 뒤, 검증·합친 보고서를 보여 주고 결정을 받아 이슈를 만듭니다. iPhone Duo 같은 접이식 기기는 **자세마다** 찍습니다. 목업과 구현은 [`/pipeline`](pipeline.md)·[`/orchestrate`](orchestrate.md)에 넘깁니다.
+이 Mac의 **iOS 시뮬레이터 여러 대**에서 앱 화면을 라이트·다크·큰 글자(AX5)로 찍고, **화면 디자인·접근성·코드 일관성** 관점의 에이전트 셋으로 동시에 진단한 뒤, 검증·합친 보고서를 보여 주고 결정을 받아 이슈를 만듭니다. iPhone Duo 같은 접이식 기기는 **자세마다** 찍습니다. `--platform=macos`면 이 Mac에서 **macOS 앱 창**을 창 크기(최소·기본·넓게)마다 라이트·다크로 찍습니다. 목업과 구현은 [`/pipeline`](pipeline.md)·[`/orchestrate`](orchestrate.md)에 넘깁니다.
 
 ```
 0 준비 → 1 촬영 계획(확인) → 2 촬영 → 3 진단(병렬) → 4 검증·합치기
@@ -20,7 +20,7 @@ tags: [workflow, command]
 /workflow:design-review [--devices=<이름|이름@버전|UDID,...>|booted] [--parallel=N]
   [--postures=closed,half,open,rothalf,rotopen|all] [--screens=S-20,S-30|all]
   [--modes=light,dark,ax] [--scheme=<scheme>] [--capture-only] [--from=<실행 폴더>]
-  [--no-issues] [--milestone=<이름>] [-h|--help]
+  [--no-issues] [--milestone=<이름>] [--platform=ios|macos] [--window-sizes=min,default,wide] [-h|--help]
 ```
 
 | 옵션 | 뜻 |
@@ -33,6 +33,8 @@ tags: [workflow, command]
 | `--capture-only` | 촬영까지만 |
 | `--from` | 다시 찍지 않고 그 실행 폴더로 진단부터 |
 | `--no-issues` | 이슈를 만들지 않음 |
+| `--platform` | `macos`면 이 Mac의 macOS 앱 창을 찍음 (기본 `ios`) |
+| `--window-sizes` | macOS 창 크기: `min` 앱의 최소 · `default` 처음 여는 크기 · `wide` 화면의 90% (기본 셋 모두) |
 
 **대화하는 세션에서만** 돕니다. 무인 실행은 없습니다 — 촬영 계획, 보고, 결정, 이슈 초안에서 멈춰 확인을 받습니다.
 
@@ -47,6 +49,18 @@ tags: [workflow, command]
 | Device Hub 열기 | 위와 같음 | 같음 |
 
 > Mac 화면이 잠기면 Device Hub 창을 다룰 수 없어 자세 바꾸기가 종료 코드 5로 멈춥니다. 자세를 여러 개 찍는 동안에는 자동 잠금이 걸리지 않게 하세요 — 잠자기는 `caffeinate -di`로 막고, 화면 보호기와 "잠금 화면 → 암호 요구"는 잠시 끄세요. 터미널 앱이 로그인 전에 떠서 백그라운드 세션이어도, 화면 앞 사용자가 본인이고 잠기지 않았으면 동작합니다.
+
+## macOS 앱
+
+| 필요 | 없으면 |
+|---|---|
+| GUI 로그인 세션(화면 잠기지 않음) + 손쉬운 사용 권한 | 종료 코드 5로 멈춤 |
+| 화면 기록 권한(창 캡처) | 종료 코드 5로 멈춤 |
+| 검토할 앱이 꺼져 있음 | 종료 코드 6 — 직접 끄라고 알림(열린 창·데이터를 건드리지 않음) |
+
+- **화면 모드:** 검토하는 동안 시스템을 다크로 두고, 라이트는 그 앱 설정에 `NSRequiresAquaSystemAppearance`를 넣어 다시 띄워 찍습니다. 실행 인자로는 앱만 바꿀 수 없고 SwiftUI 앱은 값이 붙은 실행 인자에 첫 창을 열지 않습니다(ADR-013 실험 E1).
+- **되돌리기:** 시작할 때 시스템 화면 모드와 앱 설정 도메인 전체를 실행 폴더에 저장하고, 끝날 때·중단될 때 앱을 끄고 둘 다 원래대로 돌립니다(검토 중 앱이 기억한 창 크기 포함). 앱이 쓰는 파일·데이터베이스·키체인은 되돌리지 않으니 데모 모드나 bundle ID를 바꾼 검토용 빌드를 권합니다.
+- 큰 글자(`ax`)는 macOS에서 찍지 않습니다(앱 전체 Dynamic Type 없음).
 
 skill은 도구를 설치하거나, 기기·런타임을 만들거나, 권한을 켜지 않습니다. 없으면 멈추고 방법만 알려 줍니다.
 
@@ -109,6 +123,7 @@ skill이 부르는 스크립트입니다. 직접 써도 됩니다.
 | `design_review.py shot <실행 폴더> --screen=<ID> ...` | 모드별로 여러 기기 동시 촬영 |
 | `design_review.py duo buttons\|set\|restore` | 접이식 기기 자세 (Device Hub, GUI 세션 필요) |
 | `design_review.py report <실행 폴더>` | `report.html` |
+| `scripts/mac_review.py save\|launch\|size\|shot\|ax\|press\|quit\|restore` | macOS 앱: 상태 저장·모드별 실행·창 크기·창만 촬영·요소 목록·이름으로 누르기·되돌리기 (GUI 세션, 손쉬운 사용·화면 기록 권한) |
 | `scripts/contrast.py <글자색> <배경색>` · `--pairs=<파일>` | WCAG 대비 (AA·AAA) |
 | `scripts/contact_sheet.swift <출력> <높이> <라벨=파일>...` | 비교 이미지 |
 
@@ -116,6 +131,5 @@ skill이 부르는 스크립트입니다. 직접 써도 됩니다.
 
 ## 아직 안 되는 것
 
-- **macOS 앱** — 2차. GUI 세션에서 실험(앱만 다크로 실행, 창 크기 바꾸기)을 마친 뒤 더합니다. 계획 문서 §10 참고.
 - **구현 뒤 다시 찍어 비교**(`--compare`) — 2차.
 - Android·웹 — 범위 밖.

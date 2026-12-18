@@ -14,6 +14,7 @@ created: 2026-12-16
 > - **대상:** iOS 시뮬레이터 여러 대(iPhone Duo는 모든 자세)와 macOS 앱. Android는 다루지 않는다.
 > - **넘겨주기:** 목업과 구현은 이미 있는 `/pipeline`과 `/orchestrate`에 넘긴다.
 > - **진행(2026-12-17):** 미정 Q1~Q12를 추천안대로 확정하고 실험 E3~E6을 돌려 [ADR-012](결정%20기록/ADR-012%20design-review%20화면%20검토.md)로 남겼다. iOS를 workflow 3.6.0으로 구현했다. macOS(§10)는 E1·E2를 GUI 세션에서 실험한 뒤 2차로 한다.
+> - **진행(2026-12-18):** E1·E2를 GUI 세션에서 돌려 §10을 확정하고 [ADR-013](결정%20기록/ADR-013%20design-review%20macOS%20앱.md)으로 남겼다. macOS를 workflow 3.7.0으로 구현했다.
 
 ## 1. 배경
 MoaMoa에서 사람이 지시하며 진행한 디자인 검토를 매번 같은 절차로 돌릴 수 있게 만든다.
@@ -208,7 +209,7 @@ macOS 앱은 사용자의 실제 데스크톱에서 돌고, 일반 앱이 따르
 | 빌드·실행 | MobileBuildMCP | MobileBuildMCP `macos build-and-run`, `launch --launch-args` |
 | 화면 이동 | MobileBuildMCP UI 자동화 | MobileBuildMCP는 **지원하지 않음**(iOS 전용) → 손쉬운 사용 API(JXA)나 앱 URL scheme |
 | 스크린샷 | `simctl io screenshot` | `screencapture -x -o -l <CGWindowID>`로 그 창만. 창 ID는 `CGWindowListCopyWindowInfo`에서 PID로 찾음. **화면 기록 권한** 필요 |
-| 라이트·다크 | `simctl ui appearance` | 실행 인자 `-AppleInterfaceStyle Dark`로 그 앱만(**미검증**). 안 되면 System Events로 시스템 전체를 바꾸고 되돌림 |
+| 라이트·다크 | `simctl ui appearance` | 실행 인자로는 안 됨(E1). **시스템을 다크로 두고**(되돌림) 라이트는 앱 설정 `NSRequiresAquaSystemAppearance = YES`로 그 앱만 — ADR-013 |
 | 큰 글자 | AX5 | **해당 없음**: SwiftUI `dynamicTypeSize`는 macOS에서 글자 크기에 영향이 없음 → Q9 |
 | 여러 기기 | 시뮬레이터 동시 | 이 Mac 하나, 차례로 |
 | 데이터 | 시뮬레이터 안 데모 데이터 | 실제 사용자 데이터가 찍힐 위험 → Q10 |
@@ -225,7 +226,7 @@ macOS 앱은 사용자의 실제 데스크톱에서 돌고, 일반 앱이 따르
 **데스크톱 보호**
 - 검수 중에는 Mac을 쓰지 말라고 안내한다.
 - 시스템 화면 모드를 바꿨다면 끝날 때와 중단될 때 모두 되돌린다.
-- 창 위치 기억은 `-ApplePersistenceIgnoreState YES`로 무시한다.
+- 창 위치 기억은 앱 설정 `ApplePersistenceIgnoreState`로 무시하고, 앱 설정 도메인 전체를 저장했다가 되돌린다(SwiftUI 앱은 값이 붙은 실행 인자를 받으면 첫 창을 열지 않아 실행 인자를 쓰지 않는다 — E1).
 - Mac Catalyst도 macOS 앱과 같이 다룬다. iOS 시뮬레이터에서는 돌지 않는다.
 
 ## 11. 도구 역할과 권한
@@ -253,8 +254,8 @@ macOS 앱은 사용자의 실제 데스크톱에서 돌고, 일반 앱이 따르
 
 | # | 확인할 것 | 방법 · **결과(12-17)** |
 |---|---|---|
-| E1 | `-AppleInterfaceStyle Dark` 실행 인자로 시스템은 그대로 두고 앱만 다크가 되는지 (AppKit·SwiftUI 각각) | scratchpad의 버리는 앱 · **미실험** (GUI 로그인 세션 필요) |
-| E2 | 손쉬운 사용 API로 SwiftUI·AppKit 창 크기를 바꿀 수 있는지 | 같은 앱 · **미실험** (GUI 로그인 세션 필요) |
+| E1 | `-AppleInterfaceStyle Dark` 실행 인자로 시스템은 그대로 두고 앱만 다크가 되는지 (AppKit·SwiftUI 각각) | scratchpad의 버리는 앱 · **안 됨**(12-18). 시스템 다크 + `NSRequiresAquaSystemAppearance`로 앱만 라이트는 됨. SwiftUI는 값이 붙은 실행 인자에 첫 창을 열지 않음 → 앱 설정 도메인으로 (ADR-013) |
+| E2 | 손쉬운 사용 API로 SwiftUI·AppKit 창 크기를 바꿀 수 있는지 | 같은 앱 · **됨**(12-18). System Events `set size`, 최소 크기·화면 높이는 앱이 지킴. `screencapture -l`로 창만 찍힘 (ADR-013) |
 | E3 | `mobilebuildmcp ui-automation` CLI를 여러 기기에 동시에 호출해도 안전한지 | 시뮬레이터 2대 · **조건부 안전**: 처음 동시 호출은 세션 생성 시간 초과로 실패, 기기마다 차례로 한 번 데운 뒤에는 동시 호출 성공 |
 | E4 | MobileBuildMCP UI 자동화에 macOS 권한이 따로 필요한지 | 권한 상태 확인 후 실행 · **필요 없음**: 손쉬운 사용·GUI가 없는 백그라운드 세션에서도 동작 |
 | E5 | Duo의 `primary`·`primary-1` 짝과 자세 버튼 이름이 Xcode 27.3에서도 같은지 | Duo 시뮬레이터 · **화면 짝 확인**(primary 466×678pt 바깥, primary-1 669×951pt 안쪽, 닫힘에서 primary-1은 검은 화면). 버튼 이름은 12-15 MoaMoa 실측으로 대신(GUI 세션 없어 재확인 못 함), 실행 때 `duo buttons`로 확인. **12-18 GUI 세션에서 재확인**(버튼 넷 같음, 텐트 없음, ADR-012) |
@@ -275,10 +276,11 @@ macOS 앱은 사용자의 실제 데스크톱에서 돌고, 일반 앱이 따르
 ```
 plugins/workflow/skills/design-review/
   SKILL.md                     절차 (다른 skill과 같은 머리말·실행 환경 안내·Help·안전 규칙)
-  scripts/sim-state.sh         iOS 기기 상태 저장·되돌리기, UDID 잠금
-  scripts/shot.sh              한 상태를 모드별로 찍기 (여러 기기 동시)
-  scripts/duo-posture.js       Device Hub 자세 버튼 누르기 (JXA)
-  scripts/mac-window.swift     macOS 창 ID 찾기·창 크기
+  scripts/design_review.py     iOS 기기 상태 저장·되돌리기·잠금, 모드별 촬영(여러 기기 동시), 보고서
+  scripts/duo_posture.js       Device Hub 자세 버튼 누르기 (JXA)
+  scripts/mac_review.py        macOS 앱 상태 저장·되돌리기·잠금, 실행·창 크기·촬영
+  scripts/mac_window.swift     macOS 창 ID 찾기·화면 크기
+  scripts/mac_ax.js            macOS 접근성 요소 목록·이름으로 누르기 (JXA)
   scripts/contact-sheet.swift  비교용 이미지
   scripts/contrast.py          토큰 색 쌍의 WCAG 대비 계산
 plugins/workflow/templates/design-review/
@@ -297,9 +299,10 @@ docs/workflow/design-review.md 사용 문서
 
 ## 16. 다음 단계
 1. ~~미정 항목 Q1~Q12에 답을 받는다.~~ 추천안으로 확정(12-17).
-2. ~~실험 E3~E6~~ 완료(12-17). **E1·E2는 GUI 로그인 세션에서 돌린다**(남은 일).
+2. ~~실험 E3~E6~~ 완료(12-17). ~~E1·E2~~ 완료(12-18, ADR-013).
 3. ~~ADR, iOS 구현~~ ADR-012, workflow 3.6.0.
-4. E1·E2 결과로 §10을 확정하고 macOS를 다음 PR로 구현한다.
+4. ~~E1·E2 결과로 §10을 확정하고 macOS를 구현한다.~~ ADR-013, workflow 3.7.0.
+5. 실제 앱(iOS·macOS)으로 전체 실행해 본다.
 
 ## 참고
 - MoaMoa: `docs/06-디자인/DESIGN-REVIEW-2026-12.md`, `docs/08-레퍼런스/DUO-CHECK-2026-12.md`, `docs/02-설계/TECH-DESIGN.md` §13.1, `scripts/duo-capture.sh`

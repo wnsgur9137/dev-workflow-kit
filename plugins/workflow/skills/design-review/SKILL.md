@@ -1,7 +1,7 @@
 ---
 name: design-review
-description: 이 Mac의 iOS 시뮬레이터 여러 대(iPhone Duo는 자세별)에서 앱 화면을 라이트·다크·큰 글자로 찍고, 화면 디자인·접근성·코드 일관성 관점의 에이전트로 동시에 진단한 뒤, 검증·합친 보고서를 보여 주고 결정을 받아 이슈를 만듭니다. 목업과 구현은 /pipeline·/orchestrate에 넘깁니다.
-argument-hint: "[--devices=<이름|이름@버전|UDID,...>|booted] [--parallel=N] [--postures=closed,half,open,rothalf,rotopen|all] [--screens=S-20,S-30|all] [--modes=light,dark,ax] [--scheme=<scheme>] [--capture-only] [--from=<실행 폴더>] [--no-issues] [--milestone=<이름>] [--platform=ios] [-h|--help]"
+description: 이 Mac의 iOS 시뮬레이터 여러 대(iPhone Duo는 자세별)나 macOS 앱 창(창 크기별)에서 앱 화면을 라이트·다크·큰 글자로 찍고, 화면 디자인·접근성·코드 일관성 관점의 에이전트로 동시에 진단한 뒤, 검증·합친 보고서를 보여 주고 결정을 받아 이슈를 만듭니다. 목업과 구현은 /pipeline·/orchestrate에 넘깁니다.
+argument-hint: "[--devices=<이름|이름@버전|UDID,...>|booted] [--parallel=N] [--postures=closed,half,open,rothalf,rotopen|all] [--screens=S-20,S-30|all] [--modes=light,dark,ax] [--scheme=<scheme>] [--capture-only] [--from=<실행 폴더>] [--no-issues] [--milestone=<이름>] [--platform=ios|macos] [--window-sizes=min,default,wide] [-h|--help]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill
 ---
 
@@ -22,12 +22,12 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill
 → 5 보고(멈춤) → 6 결정(하나씩) → 7 이슈 만들기 → 넘겨주기(/pipeline·/orchestrate)
 ```
 
-- **대상:** iOS 시뮬레이터. 접이식 기기(iPhone Duo)는 자세마다 따로 센다. macOS 앱은 아직 지원하지 않는다(실험 대기, ADR-012). Android·웹은 범위 밖이다.
+- **대상:** iOS 시뮬레이터(접이식 기기 iPhone Duo는 자세마다 따로 센다), macOS 앱(이 Mac에서 창 크기마다 따로 센다 — 아래 "macOS 앱" 절, ADR-013). Android·웹은 범위 밖이다.
 - **맡지 않는 것:** 방향 목업(pipeline 7단계), 구현·리뷰·병합(pipeline·orchestrate), 구현 뒤 다시 찍어 비교(2차 `--compare`).
 
 한국어로 응답한다. 단계마다 결과를 한 줄로 보고하며 진행한다.
 
-`S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`, `T`는 `${CLAUDE_PLUGIN_ROOT}/templates/design-review`다. 아래 `<RUN>`은 0단계 `S rundir`가 출력한 실행 폴더 경로다 — **명령 실행은 호출마다 셸 변수가 이어지지 않으므로** 출력된 경로를 기억해 두고 이후 명령에 그대로 적는다(`<UDID>`·`<화면>`도 같다). `S`의 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 세션 없음·Mac 화면 잠김 · 6 다른 실행이 기기를 쓰는 중.
+`S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`, `T`는 `${CLAUDE_PLUGIN_ROOT}/templates/design-review`다. 아래 `<RUN>`은 0단계 `S rundir`가 출력한 실행 폴더 경로다 — **명령 실행은 호출마다 셸 변수가 이어지지 않으므로** 출력된 경로를 기억해 두고 이후 명령에 그대로 적는다(`<UDID>`·`<화면>`도 같다). `S`의 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 세션 없음·Mac 화면 잠김 · 6 다른 실행이 기기를 쓰는 중. macOS 앱은 `M`(`python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/mac_review.py`)을 쓴다 — 종료 코드는 같고, 5에 화면 기록 권한이, 6에 "앱이 이미 실행 중"이 더해진다.
 
 ## 입력 인자
 
@@ -43,7 +43,8 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill
 - `--from=<실행 폴더>`: 다시 찍지 않고 그 실행 폴더로 3단계(진단)부터 한다
 - `--no-issues`: 7단계(이슈 만들기)를 건너뛴다
 - `--milestone=<이름>`: 7단계에서 이슈에 붙일 마일스톤
-- `--platform=ios|macos`: 기본 `ios`. `macos`는 "아직 지원하지 않음(ADR-012 재검토 조건 참고)"이라고 알리고 **중단**한다
+- `--platform=ios|macos`: 기본 `ios`. `macos`면 아래 "macOS 앱" 절대로 이 Mac에서 macOS 앱을 찍는다(`--devices`·`--parallel`·`--postures`는 쓰지 않음 — 주면 무시하고 경고)
+- `--window-sizes=<목록>`: macOS 창 크기(`min` 앱의 최소 · `default` 앱이 처음 여는 크기 · `wide` 화면의 90%). 기본 셋 모두
 - `-h`, `--help`: 도움말 출력 후 종료
 - 그 밖의 `--` 옵션은 무시하되 "알 수 없는 옵션: {option}" 경고를 출력한다
 
@@ -75,6 +76,8 @@ Example: /workflow:design-review
   --from=<실행 폴더>        다시 찍지 않고 진단부터
   --no-issues              이슈를 만들지 않음
   --milestone=<이름>        이슈 마일스톤
+  --platform=ios|macos     macOS 앱 창을 찍기 (기본 ios)
+  --window-sizes=<목록>     macOS 창 크기 (min,default,wide)
   -h, --help               이 도움말
 
 -- 결과 --
@@ -93,6 +96,7 @@ Example: /workflow:design-review
 - **진단 중에는 저장소를 바꾸지 않는다.** 저장소에 쓰는 것은 5단계 요약 문서와, 사용자가 저장하기로 한 경우의 기기 묶음 설정(`.claude/design-review.json`)뿐이고, 6단계 뒤 PR로 올린다.
 - **Device Hub는 정한 버튼 넷만 누른다**(`Closed`·`Partially Open`·`Open`·`Rotate Right`). 누르기 전에 창 제목이 고른 기기인지 확인한다(`duo_posture.js`가 한다). 손쉬운 사용 권한은 접이식 기기의 자세를 둘 이상 찍을 때만 쓴다.
 - 실제 개인 데이터가 찍히지 않게 **데모 데이터로 실행하는지** 0단계에서 확인한다.
+- **macOS 앱은 사용자가 쓰는 앱을 건드리지 않는다.** 검토할 앱이 이미 실행 중이면 시작하지 않는다(`M save` 종료 코드 6). 끝날 때·중단될 때 `M restore`로 앱을 끄고 앱 설정 도메인과 시스템 화면 모드를 원래대로 돌린다. 앱 화면 안에서는 `plan.md`에 적은 이름의 요소만 누른다(`M press`) — 지우기·보내기·결제처럼 되돌리기 어려운 동작은 이동 경로에 넣지 않는다.
 
 ## 0단계: 준비
 
@@ -203,10 +207,37 @@ Example: /workflow:design-review
 - 다음    : <명령>
 ```
 
+## macOS 앱 (`--platform=macos`)
+
+iOS 절차와 같은 단계를 밟되, 기기 대신 **이 Mac의 앱 창 하나**를 창 크기별로 찍는다. 3단계부터는 iOS와 같다(진단 지시서의 기기 표에 창 크기를 적고, 기준은 HIG의 macOS 항목). 근거: ADR-013.
+
+- **0단계 차이**
+  - 4 도구 점검: `xcrun simctl` 대신 `xcodebuild -version`. 기기 고르기(7)·기기 상태(9)·접이식(10)은 건너뛴다.
+  - 5 앱 빌드 방법: macOS scheme을 정한다(MobileBuildMCP에 macOS 워크플로가 있으면 그것, 없으면 `xcodebuild -scheme <scheme> -configuration Debug -derivedDataPath <RUN>/build build`). `.app` 경로와 bundle ID(`defaults read <app>/Contents/Info CFBundleIdentifier`)를 얻는다.
+  - 6 데모 데이터: 앱 설정 도메인은 `M`이 저장했다 되돌리지만, 앱이 쓰는 **파일·데이터베이스·키체인·iCloud는 되돌리지 않는다.** 데모 모드가 없으면 bundle ID를 바꾼 검토용 빌드(예: `PRODUCT_BUNDLE_IDENTIFIER=<원래>.designreview`)로 찍자고 제안하고, 그래도 원래 앱으로 찍을지 묻는다. 샌드박스 앱은 설정이 컨테이너에 있어 `M`이 되돌리지 못할 수 있다 — 이때도 검토용 빌드를 권한다.
+  - 8 실행 폴더 다음에 `M save <RUN> <bundle ID>` — 시스템 화면 모드·앱 설정을 저장하고 잠금을 건다. 종료 코드 6이면 앱을 끄라고 알리거나(사용자의 창·데이터가 열려 있을 수 있어 직접 끄지 않는다) 다른 실행이 끝나길 기다린다. 5면 권한·GUI·화면 잠금 사유를 알린다.
+- **1단계 차이:** 모드는 `light`·`dark`만 센다 — macOS에는 앱 전체의 큰 글자 설정이 없다(`ax`는 "macOS에서 찍지 않음"으로 계획 표에 남긴다). 표는 화면 × 상태 × 모드 × 창 크기. 이동 방법은 위에서부터 먼저 되는 것을 쓴다:
+
+  | 방법 | 비고 |
+  |---|---|
+  | 저장소의 데모 훅·실행 환경 변수 | `M launch`가 쓰는 `open`으로는 환경 변수를 넘길 수 없다 — 앱 설정 키(`defaults write`)로 받는 훅이면 `M save` 뒤에 쓴다 |
+  | URL scheme `open '<scheme>://…'` | 앱이 떠 있을 때 |
+  | 접근성 이름으로 누르기 `M press <RUN> <이름>` | 이름이 하나만 맞아야 누른다. 이름은 `M ax`로 확인 |
+  | 사람이 직접 이동 | |
+
+- **2단계 (대신)**
+  1. 모드마다 `M launch <RUN> <app 경로> --mode=<모드>` — 모드는 앱을 띄울 때 정해지므로 모드를 바꿀 때마다 다시 띄운다(앞 실행은 `M`이 끈다). 검토하는 동안 시스템은 다크로 두고, 라이트는 앱 설정(`NSRequiresAquaSystemAppearance`)으로 찍는다 — 실행 인자로는 바뀌지 않고 SwiftUI 앱이 첫 창을 열지 않는다(실험 E1).
+  2. 창 크기마다 `M size <RUN> <크기>` → 항목마다 이동 → `M shot <RUN> --screen=<ID> --state=<상태>` (그 창만, 그림자 없이 찍힌다. 파일은 `shots/<앱>/<크기>/<화면>-<상태>.<모드>.png`). `min`은 앱이 정한 최소 크기로, `wide`는 앱이 허락하는 만큼만 커진다 — 실제 크기는 출력과 `index.jsonl`에 남는다.
+  3. 접근성 요소 목록: 기본 크기·라이트에서 `M ax <RUN> --screen=<ID> --state=<상태>` → `<RUN>/ax/<앱>/<화면>-<상태>.json`.
+  4. 실패하면 한 번 다시 찍고, 그래도 실패면 `notes.md`에 적는다. 종료 코드 5(화면 기록 권한)면 멈추고 권한을 켜는 방법을 알린다.
+  5. 비교 이미지는 화면·상태마다 창 크기·모드를 한 장에 붙인다(라벨 예: `wide·dark`).
+  6. **되돌리기:** `M restore <RUN>` — 앱을 끄고, 앱 설정 도메인 전체(검토 중 앱이 기억한 창 크기 포함)와 시스템 화면 모드를 원래대로 돌린다.
+
 ## 중단될 때
 
 어느 단계에서 멈추든(오류·사용자 취소) **먼저** 아래를 한다.
 
+0. macOS 앱을 찍던 중이면 `M restore <RUN>`. 실패하면 사유를 보고하고 다시 부른다(이미 되돌렸으면 아무것도 하지 않는다).
 1. 자세를 바꾼 접이식 기기가 있으면 `S duo restore <RUN> <UDID>`.
 2. `S state restore <RUN>` — 화면 모드·글자 크기·상태 막대·켜짐을 되돌리고 기기 잠금을 푼다. 이미 되돌린 기기는 건너뛰므로 여러 번 불러도 된다. 되돌리지 못한 기기는 잠금을 유지하고 실패로 알린다 — 사유를 보고하고 다시 부른다.
 3. 실행 폴더 경로와 `--from=<경로>`로 이어 갈 수 있다는 것을 알린다(촬영이 끝났을 때).
