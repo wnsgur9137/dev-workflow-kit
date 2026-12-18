@@ -243,6 +243,13 @@ def cleanup(days: int | None = None) -> list[str]:
                         continue  # 기기를 되돌리지 않은 실행은 원래 값이 여기에만 있다 — 지우지 않는다
                 except (OSError, ValueError):
                     pass
+                try:
+                    if not json.loads((run / "mac-state.json").read_text()).get("restored"):
+                        continue  # macOS 검토를 되돌리지 않은 실행 — 앱 설정 백업·원래 화면 모드가 여기에만 있다
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError):
+                    continue  # 읽을 수 없으면 지우지 않는다
                 shutil.rmtree(run, ignore_errors=True)
                 removed.append(f"{repo_dir.name}/{run.name}")
     return removed
@@ -305,10 +312,8 @@ def _lock_held(owner: str, name: str) -> bool:
             except (OSError, ValueError):
                 return True
             if st.get("saving"):  # 저장 중 — 저장하던 프로세스가 죽었으면 놓아 준다
-                try:
-                    return _pid_alive(int(st.get("saver_pid", 0)))
-                except (TypeError, ValueError):
-                    return False
+                pid = st.get("saver_pid")
+                return isinstance(pid, int) and pid > 0 and _pid_alive(pid)
             return not st.get("restored")
         try:
             rec = json.loads((run / "device-state.json").read_text())["devices"].get(name)

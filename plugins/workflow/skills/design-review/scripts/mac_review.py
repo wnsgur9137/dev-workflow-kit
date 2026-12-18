@@ -58,6 +58,7 @@ SIZES = ("min", "default", "wide")
 MODES = ("light", "dark")
 LAUNCH_WAIT = 60  # 첫 실행·Gatekeeper 검사·디버그 빌드는 오래 걸린다
 BUNDLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-]*")
+_HELPER_FALLBACK: list[bool] = []  # 컴파일이 안 된 프로세스는 해석 실행만
 _AUTOMATION_RE = re.compile(r"\(-1743\)|Not authorized to send Apple events|Apple 이벤트.*권한", re.I)
 
 
@@ -183,19 +184,23 @@ def _helper() -> list[str]:
     binary = dr.state_root() / "bin" / f"mac_window-{digest}"
     if binary.exists():
         return [str(binary)]
+    if _HELPER_FALLBACK:
+        return ["swift", str(src)]
     binary.parent.mkdir(parents=True, exist_ok=True)
     tmp = binary.with_name(f"{binary.name}.{os.getpid()}.tmp")  # 동시에 컴파일해도 겹치지 않게
     try:
         cp = dr.run_cmd(["swiftc", "-O", "-o", str(tmp), str(src)], timeout=300, check=False)
         if cp.returncode == 0 and tmp.exists():
-            check = dr.run_cmd([str(tmp), "screen"], timeout=30, check=False)  # 실행되는지 확인한 뒤에만 캐시
-            if check.returncode == 0:
+            # 실행되는지 확인한 뒤에만 캐시(화면 상태와 무관한 명령으로)
+            check = dr.run_cmd([str(tmp), "capture-access"], timeout=30, check=False)
+            if check.returncode == 0 and check.stdout.strip() in ("granted", "denied"):
                 tmp.replace(binary)
                 return [str(binary)]
     except (OSError, DRError):
         pass
     finally:
         tmp.unlink(missing_ok=True)
+    _HELPER_FALLBACK.append(True)  # 이 프로세스에서는 다시 컴파일하지 않는다
     return ["swift", str(src)]
 
 
@@ -243,7 +248,11 @@ def save(run: Path, bundle: str) -> dict:
     if _pids(bundle):
         raise DRError(f"앱이 이미 실행 중입니다 — 종료한 뒤 다시 하세요(사용 중인 창·데이터를 건드리지 않음): {bundle}", 6)
     # 잠금을 잡기 전에 "저장 중" 상태를 쓴다 — 다른 실행은 이 프로세스가 살아 있는 동안 잠금을 빼앗지 못한다
-    store(run, {"bundle": bundle, "saving": True, "saver_pid": os.getpid(), "restored": False})
+    try:  # 원자적으로 만든다 — 같은 폴더로 save가 둘 들어와도 하나만 통과한다
+        with open(_state_path(run), "x") as f:
+            json.dump({"bundle": bundle, "saving": True, "saver_pid": os.getpid(), "restored": False}, f)
+    except FileExistsError:
+        raise DRError(f"이 실행 폴더에는 이미 macOS 상태가 있습니다: {run}", 6) from None
     try:
         dr.acquire_lock(LOCK_NAME, run)
     except BaseException:
@@ -404,7 +413,11 @@ def shot(run: Path, screen: str, state: str) -> dict:
     with open(run / "shots" / "index.jsonl", "a") as f:
         f.write(json.dumps(item, ensure_ascii=False) + "\n")
     if not item["ok"]:
-        _check_capture_access()  # 권한이 사라졌으면 5
+        try:
+            _check_capture_access()  # 권한이 사라졌으면 5
+        except DRError as e:
+            if e.code == 5:
+                raise  # 그 밖(도우미 실패)은 원래 오류로 보고한다
         raise DRError(f"창을 찍지 못했습니다(창이 닫혔거나 가려짐): {item['error']}")
     return item
 
@@ -451,10 +464,17 @@ def _restore_domain(run: Path, data: dict) -> None:
 
 
 def restore(run: Path) -> list[str]:
-    """앱 종료 → 앱 설정 도메인 → 시스템 화면 모드 → 잠금 풀기. 끝난 단계는 다시 하지 않고, 하나가 실패해도 나머지를 한다."""
+    """앱 종료 → 앱 설정 도메인 → 시스템 화면 모드 → 잠금 풀기. 끝난 단계는 다시 하지 않고, 하나가 실패해도 나머지를 한다.
+    상태 파일이 없으면(지워짐) 이 실행의 잠금만 푼다."""
+    if not _state_path(run).exists():
+        dr.release_lock(LOCK_NAME, run)
+        return []
     data = load(run)
     if data.get("restored"):
         return []
+    pid = data.get("saver_pid")
+    if data.get("saving") and isinstance(pid, int) and pid > 0 and dr._pid_alive(pid):
+        raise DRError(f"아직 저장 중입니다(pid {pid}) — save가 끝난 뒤 다시 restore", 6)
     failed = []
     try:
         quit_app(run)

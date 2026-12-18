@@ -525,17 +525,56 @@ class MacTest(unittest.TestCase):
                 compiled.append(cmd[3])
                 return subprocess.CompletedProcess(cmd, 0 if self.compile_ok else 1, "", "")
             if cmd[0].endswith(".tmp"):
-                return subprocess.CompletedProcess(cmd, 0, "1\t1\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "granted\n", "")
             raise AssertionError(cmd)
         dr.run_cmd = fake
         self.compile_ok = False
         self.assertEqual(mr._helper()[0], "swift")
+        self.assertEqual(mr._helper()[0], "swift")  # S13: 같은 프로세스에서는 다시 컴파일하지 않는다
+        self.assertEqual(len(compiled), 1)
+        mr._HELPER_FALLBACK.clear()
         self.compile_ok = True
         first = mr._helper()
         self.assertTrue(first[0].startswith(str(dr.state_root())))
         self.assertEqual(mr._helper(), first)  # 다시 컴파일하지 않는다
         self.assertEqual(len(compiled), 2)
         self.assertEqual(list((dr.state_root() / "bin").glob("*.tmp")), [])
+
+    def test_restore_while_saving(self):
+        # S12: 저장하는 프로세스가 살아 있으면 restore가 잠금을 풀지 않는다
+        mr.store(self.run_dir, {"bundle": BUNDLE, "saving": True, "saver_pid": os.getpid(), "restored": False})
+        dr.acquire_lock(mr.LOCK_NAME, self.run_dir)
+        with self.assertRaises(dr.DRError) as e:
+            mr.restore(self.run_dir)
+        self.assertEqual(e.exception.code, 6)
+        self.assertTrue(dr.lock_path(mr.LOCK_NAME).exists())
+        mr.store(self.run_dir, {"bundle": BUNDLE, "saving": True, "saver_pid": 999999, "restored": False})
+        orig = dr._pid_alive
+        dr._pid_alive = lambda pid: pid != 999999
+        try:
+            self.assertEqual(mr.restore(self.run_dir), [])
+        finally:
+            dr._pid_alive = orig
+        self.assertFalse(dr.lock_path(mr.LOCK_NAME).exists())
+
+    def test_restore_without_state_frees_own_lock(self):
+        # N8
+        dr.acquire_lock(mr.LOCK_NAME, self.run_dir)
+        self.assertEqual(mr.restore(self.run_dir), [])
+        self.assertFalse(dr.lock_path(mr.LOCK_NAME).exists())
+
+    def test_cleanup_keeps_unrestored_mac_run(self):
+        # S14
+        repo = dr.state_root() / "o-r"
+        old = repo / "20200101-0000"
+        old.mkdir(parents=True)
+        mr.store(old, {"bundle": BUNDLE, "restored": False})
+        done = repo / "20200102-0000"
+        done.mkdir()
+        mr.store(done, {"bundle": BUNDLE, "restored": True})
+        dr.cleanup()
+        self.assertTrue(old.exists())
+        self.assertFalse(done.exists())
 
     def test_cli_codes(self):
         mr.save(self.run_dir, BUNDLE)
