@@ -36,6 +36,7 @@ MoaMoa에서 사람이 지시하며 진행한 전체 디자인 검토(2026-12-14
 | E4 | **권한 필요 없음.** GUI 로그인 세션이 없는 백그라운드 세션(손쉬운 사용·System Events를 쓸 수 없음)에서도 UI 자동화(`snapshot-ui`)가 동작했다. `simctl ui`·`status_bar`·`io screenshot`도 같다 |
 | E5 | **화면 짝 확인.** Duo의 `primary`는 바깥 화면(1398×2034px = 466×678pt @3x), `primary-1`은 안쪽 화면(2007×2853px = 669×951pt)이다. 기기 종류의 `capabilities.plist`에서 같은 값을 읽을 수 있어 접이식 여부를 이름이 아니라 화면 수로 판정한다. 닫힘 자세에서 `primary-1`을 찍으면 멈추지 않고 검은 화면이 나온다. 자세 버튼 이름은 이번에 GUI 세션이 없어 다시 누르지 못했고, 12-15 MoaMoa 실측(같은 Xcode·iOS 27.2 Duo)을 근거로 한다. 실행 때 `duo buttons`가 버튼 목록을 다시 확인한다 |
 | E6 | 12-15 MoaMoa 실측: Device Hub에 텐트 자세 버튼이 없다. 이번에는 GUI 세션이 없어 메뉴 막대를 다시 보지 못했다. 실행 때 `duo buttons`에 정한 넷 말고 다른 자세 버튼이 보이면 보고서에 남긴다 |
+| E5·E6 재확인 (12-18) | GUI 세션에서 `duo_posture.js`로 실측: 창 제목 `iPhone Duo – iOS 27.2`, 자세 버튼 넷(Closed·Partially Open·Open·Rotate Right)이 같고 텐트 버튼은 없다. 자세 막대 앞 형제가 기기 화면 접근성 트리라 깊이 우선 탐색은 닫힘 자세에서 끝나지 않아 너비 우선으로 바꿨다(workflow 3.6.1). 백그라운드 launchd 세션이어도 화면 앞 사용자가 본인이면 Device Hub를 다룰 수 있고, 화면이 잠기면 창이 사라진다 → GUI 판정을 `ioreg`의 콘솔 사용자·잠김으로 한다 |
 | E1·E2 | **미실험** — GUI 로그인 세션이 필요하다(macOS 앱 창). macOS 지원(2차)의 선행 조건으로 남긴다 |
 
 ## 근거

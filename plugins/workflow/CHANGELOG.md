@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [3.6.1] - 2026-12-18
+
+### 수정
+- `design-review`: iPhone Duo가 닫힘 자세일 때 자세 버튼 찾기가 끝나지 않던 문제를 고쳤습니다. Device Hub에서 자세 막대보다 앞에 있는 기기 화면의 접근성 트리까지 깊이 우선으로 돌던 것을, 단계별로 내려가다 자세 막대가 나온 단계에서 멈추게 바꿨습니다(버튼 하나 약 2초).
+- `design-review`: 터미널이 백그라운드 세션에서 떠 있어도 화면 앞 사용자가 본인이면 자세를 바꿀 수 있게 했습니다. 반대로 Mac 화면이 잠겨 있으면 누르지 않고 "화면 잠김"으로 멈춥니다(종료 코드 5).
+- `design-review`: Device Hub 창이 없을 때(화면 잠김·창 닫힘) "손쉬운 사용 권한 없음"으로 잘못 안내하던 것을 고쳤습니다. 한국어 macOS의 권한 오류 문구("보조 접근이 허용되지 않습니다")도 권한 문제로 알아봅니다.
+- `design-review`: 화면 앞에 로그인한 사용자가 없으면(로그인 창·사용자 전환 중) 누르지 않고 멈춥니다. 자세 버튼은 누르기 직전에 이름을 다시 확인하고, 막대를 찾는 데 40초가 넘으면 무엇을 찾다 멈췄는지 알려 줍니다. `duo buttons`는 자세 막대의 버튼만 보여 줍니다.
+- `design-review`: 안쪽 화면 방향은 1초 간격으로 두 번 같게 읽힐 때만 믿고, 닫힘으로 바꾼 뒤 바깥 화면이 가로면 찍지 않고 멈춥니다(돌아가는 도중에 읽어 닫힘 사진이 검은 가로 화면으로 찍힌 일이 있었습니다).
+
 ## [3.6.0] - 2026-12-17
 
 ### 추가
@@ -147,7 +156,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.6.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.6.1...HEAD
+[3.6.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.6.1
 [3.6.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.6.0
 [3.5.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.5.0
 [3.4.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.4.0

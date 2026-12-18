@@ -27,7 +27,7 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill
 
 한국어로 응답한다. 단계마다 결과를 한 줄로 보고하며 진행한다.
 
-`S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`, `T`는 `${CLAUDE_PLUGIN_ROOT}/templates/design-review`다. 아래 `<RUN>`은 0단계 `S rundir`가 출력한 실행 폴더 경로다 — **명령 실행은 호출마다 셸 변수가 이어지지 않으므로** 출력된 경로를 기억해 두고 이후 명령에 그대로 적는다(`<UDID>`·`<화면>`도 같다). `S`의 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 세션 없음 · 6 다른 실행이 기기를 쓰는 중.
+`S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`, `T`는 `${CLAUDE_PLUGIN_ROOT}/templates/design-review`다. 아래 `<RUN>`은 0단계 `S rundir`가 출력한 실행 폴더 경로다 — **명령 실행은 호출마다 셸 변수가 이어지지 않으므로** 출력된 경로를 기억해 두고 이후 명령에 그대로 적는다(`<UDID>`·`<화면>`도 같다). `S`의 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 세션 없음·Mac 화면 잠김 · 6 다른 실행이 기기를 쓰는 중.
 
 ## 입력 인자
 
@@ -111,7 +111,8 @@ Example: /workflow:design-review
 9. **기기 상태 저장·준비:** `S state save <RUN> <UDID...>` → `S state prepare <RUN>`(꺼진 기기 켜기, 상태 막대 9:41·배터리 100%, 라이트·기본 글자). 종료 코드 6이면 다른 실행이 그 기기를 쓰는 중이니 알리고 그 기기를 뺄지 묻는다.
 10. **접이식 기기의 자세를 둘 이상 찍을 때만** 권한을 점검한다(9에서 기기를 켠 뒤): `S duo buttons <UDID>`(Device Hub가 열려 있어야 한다). 이름이 같은 접이식 기기가 둘 이상이면 Device Hub에서 구별할 수 없어 종료 코드 3으로 거부한다 — 하나의 이름을 바꾸라고 안내한다.
    - 종료 코드 0: 버튼 목록에 넷이 모두 있으면 통과. 목록에 넷 말고 자세로 보이는 버튼(예: Tent)이 있으면 "새 자세 버튼이 보임 — 이번에는 찍지 않음"으로 보고서에 남긴다.
-   - 종료 코드 5·3·1: 사유를 보여 주고 셋 중 하나를 고르게 한다 — ① 권한을 켜거나 GUI 세션에서 다시 확인 ② 접이식 기기를 빼고 진행 ③ 접이식 기기는 지금 자세로만 찍기(`S shot`에 `--posture=current`, 화면은 바깥 `primary`·안쪽 `primary-1` 중 어느 쪽이 켜져 있는지 사용자에게 묻는다).
+   - 종료 코드 1에는 버튼이 빠졌거나 자세 막대를 하나로 정하지 못한 경우(목록 첫 줄 `(막대 미확정)`)가 들어간다.
+   - 종료 코드 5·3·1: 사유를 보여 주고 셋 중 하나를 고르게 한다 — ① 권한을 켜거나, Mac 화면 잠금을 풀거나, GUI 세션에서 다시 확인 ② 접이식 기기를 빼고 진행 ③ 접이식 기기는 지금 자세로만 찍기(`S shot`에 `--posture=current`, 화면은 바깥 `primary`·안쪽 `primary-1` 중 어느 쪽이 켜져 있는지 사용자에게 묻는다).
 
 ## 1단계: 촬영 계획 (확인)
 

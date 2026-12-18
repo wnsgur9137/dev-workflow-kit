@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import getpass
 import json
 import os
 import plistlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -47,9 +49,13 @@ class FakeSim:
         # Duo 흉내: 펼침 여부·안쪽 방향(0 가로, 1 세로)
         self.duo_open = False
         self.duo_orient = 1
+        self.orient_glitch: list[int] = []  # 돌아가는 도중처럼 한 번씩 다르게 읽히는 방향
+        self.outer_landscape = False
         self.buttons = ["Closed", "Partially Open", "Open", "Rotate Right", "Home"]
         self.osa_error = ""
         self.session = "Aqua"
+        self.console = None  # None이면 ioreg 실패를 흉내 낸다
+        self.locked = False
         types = root / "types"
         self.bundles = {}
         for tid, displays in {
@@ -71,6 +77,23 @@ class FakeSim:
         self.calls.append(cmd)
         if cmd[0] == "launchctl":
             return self.cp(cmd, out=self.session + "\n")
+        if cmd[0] == "ioreg":
+            if self.console is None:  # ioreg를 못 읽음 → launchctl 판정으로
+                return self.cp(cmd, rc=1)
+            if self.console == "garbage":
+                return self.cp(cmd, out="not a plist")
+            if self.console == "":  # 화면 앞 세션 없음(로그인 창·사용자 전환 중)
+                users = [{"kCGSSessionOnConsoleKey": False, "kCGSSessionUserIDKey": os.getuid()}]
+            else:
+                uid = os.getuid() if self.console == "me" else os.getuid() + 1
+                users = [{"kCGSSessionOnConsoleKey": True, "kCGSSessionUserIDKey": uid,
+                          "kCGSSessionUserNameKey": self.console, "CGSSessionScreenIsLocked": self.locked}]
+                if self.console == "nouid":  # uid 키 없음 → 이름(getpass)으로 비교
+                    users = [{"kCGSSessionOnConsoleKey": True, "kCGSSessionUserNameKey": getpass.getuser(),
+                              "CGSSessionScreenIsLocked": False}]
+            if self.console == "nokey":  # IOConsoleUsers 키가 없음 → launchctl 대비책
+                return self.cp(cmd, out=plistlib.dumps({"Other": 1}).decode())
+            return self.cp(cmd, out=plistlib.dumps({"IOConsoleUsers": users}).decode())
         if cmd[0] == "osascript":
             res = self.osa(cmd)
         else:
@@ -150,9 +173,10 @@ class FakeSim:
             if u in self.fail_screens:
                 return self.cp(cmd, err="boom", rc=1)
             if u == DUO and display == "primary-1":
-                w, h = (2853, 2007) if self.duo_orient == 0 else (2007, 2853)
+                o = self.orient_glitch.pop(0) if self.orient_glitch else self.duo_orient
+                w, h = (2853, 2007) if o == 0 else (2007, 2853)
             elif u == DUO:
-                w, h = 1398, 2034
+                w, h = (2034, 1398) if self.outer_landscape else (1398, 2034)
             else:
                 w, h = 1206, 2622
             out.write_bytes(png_bytes(w, h))
@@ -634,6 +658,27 @@ class DuoTest(Base):
             dr.duo_set(self.run_dir, DUO, "open")
         self.assertFalse(dr.lock_path("devicehub").exists())  # 실패해도 잠금을 푼다
 
+    def test_orientation_glitch_is_ignored(self):
+        # 한 번 틀리게 읽힌 방향(애니메이션 도중)으로 버튼을 누르지 않는다
+        dr.state_save(self.run_dir, [DUO]); dr.state_prepare(self.run_dir)
+        self.sim.duo_orient = 0
+        self.sim.orient_glitch = [1]
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "open"), "primary-1")
+        self.assertNotIn("Rotate Right", self.presses())
+
+    def test_undetermined_bar_fails_buttons_check(self):
+        # 막대를 정하지 못한 진단 목록은 사전 점검을 통과시키지 않는다 (PR #70 S10)
+        self.sim.buttons = ["(막대 미확정)"] + list(dr.DUO_BUTTONS)
+        self.assertEqual(dr.main(["duo", "buttons", DUO]), 1)
+
+    def test_closed_outer_landscape_refused(self):
+        # 닫힘 뒤 바깥 화면이 가로면 찍지 않고 멈춘다 (2026-12-18 실측: 검은 가로 사진)
+        dr.state_save(self.run_dir, [DUO]); dr.state_prepare(self.run_dir)
+        self.sim.outer_landscape = True
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, DUO, "closed")
+        self.assertIn("가로", str(e.exception))
+
     def test_restore(self):
         self.sim.duo_orient = 1
         dr.duo_restore(self.run_dir, DUO)
@@ -653,6 +698,73 @@ class DuoTest(Base):
         self.assertEqual(e.exception.code, 5)
         self.assertFalse(any(c[0] == "osascript" for c in self.sim.calls[-2:]))  # GUI가 아니면 누르지 않는다
         self.sim.session = "Aqua"
+
+    def test_gui_check_console_and_lock(self):
+        # 백그라운드 세션이어도 화면 앞 사용자가 나면 GUI를 다룰 수 있다 (2026-12-18 실측)
+        self.sim.session = "Background"
+        self.sim.console = "me"
+        self.assertIn("Partially Open", dr.duo_buttons(DUO))
+        for console, locked, word in (("someone", False, "다른 사용자"), ("me", True, "잠겨"), ("", False, "로그인한 사용자가 없")):
+            self.sim.console, self.sim.locked = console, locked
+            n = len(self.sim.calls)
+            with self.assertRaises(dr.DRError) as e:
+                dr.duo_buttons(DUO)
+            self.assertEqual(e.exception.code, 5)
+            self.assertIn(word, str(e.exception))
+            self.assertFalse(any(c[0] == "osascript" for c in self.sim.calls[n:]))  # 누르지 않는다
+            if console == "":  # 화면 앞 세션이 없으면 Aqua 세션이어도 launchctl로 넘어가지 않는다 (PR #70 W2)
+                self.sim.session = "Aqua"
+                with self.assertRaises(dr.DRError):
+                    dr.duo_buttons(DUO)
+                self.sim.session = "Background"
+
+    def test_gui_check_falls_back_to_launchctl(self):
+        # ioreg를 읽지 못하거나 plist가 깨지면 예전 판정(Aqua 세션)으로 (PR #70 S6)
+        for console in (None, "garbage", "nokey"):
+            self.sim.console = console
+            self.sim.session = "Aqua"
+            self.assertIn("Partially Open", dr.duo_buttons(DUO))
+            self.sim.session = "Background"
+            with self.assertRaises(dr.DRError) as e:
+                dr.duo_buttons(DUO)
+            self.assertEqual(e.exception.code, 5)
+
+    def test_window_missing_is_not_permission(self):
+        # -1719는 권한 없음과 "유효하지 않은 인덱스"(창 없음)가 함께 쓴다 — 창 없음을 권한으로 안내하지 않는다
+        self.sim.osa_error = "duo_posture.js: execution error: Error: Error: 유효하지 않은 인덱스입니다. (-1719)"
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_buttons(DUO)
+        self.assertEqual(e.exception.code, 5)
+        self.assertIn("Device Hub 창", str(e.exception))
+        self.assertNotIn("권한", str(e.exception))
+
+    def test_korean_permission_error(self):
+        # 한국어 System Events의 권한 문구는 "assistive"·"손쉬운 사용"이 없다 (PR #70 W1)
+        for err in ("execution error: System Events에 오류 발생: osascript에 보조 접근이 허용되지 않습니다. (-1719)",
+                    "execution error: 보조 기기에 대한 연결이 비활성화되었습니다. (-25211)"):
+            self.sim.osa_error = err
+            with self.assertRaises(dr.DRError) as e:
+                dr.duo_buttons(DUO)
+            self.assertEqual(e.exception.code, 5)
+            self.assertIn("권한", str(e.exception))
+
+    def test_generic_not_allowed_is_not_permission(self):
+        # "접근이 허용되지 않습니다"(-10003)·"사용자 상호 작용이 허용되지 않습니다"(-1713)는 권한 문제가 아니다 (PR #70 W5)
+        for err in ("execution error: Error: Error: Can’t set rows.at(3).selected to true. Access not allowed. (-10003)",
+                    "execution error: 행을 true(으)로 설정할 수 없습니다. 접근이 허용되지 않습니다. (-10003)",
+                    "execution error: 사용자 상호 작용이 허용되지 않습니다. (-1713)"):
+            self.sim.osa_error = err
+            with self.assertRaises(dr.DRError) as e:
+                dr.duo_buttons(DUO)
+            self.assertNotIn("권한", str(e.exception))
+
+    def test_name_fallback_without_uid(self):
+        # ioreg에 uid 키가 없으면 이름으로 본다
+        self.sim.session = "Background"
+        self.sim.console = "nouid"
+        self.assertIn("Partially Open", dr.duo_buttons(DUO))
+
+    def test_osa_server_error(self):
         self.sim.osa_error = "execution error: (-10810)"
         with self.assertRaises(dr.DRError) as e:
             dr.duo_buttons(DUO)
@@ -757,6 +869,100 @@ class ContrastTest(unittest.TestCase):
         finally:
             os.unlink(f.name)
 
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("osascript"), "osascript(JXA)가 있는 macOS에서만")
+class DuoPostureJXATest(unittest.TestCase):
+    """duo_posture.js의 판정(pickIndex·barHelps)을 실제 osascript로 부른다. System Events는 쓰지 않는다 (PR #70 S5)."""
+
+    BAR = [0, 0, 0, 0, 3]
+
+    def jxa(self, action, help_, buttons):
+        cmd = ["osascript", "-l", "JavaScript", str(Path(__file__).resolve().parent / "duo_posture.js"), "-", action, help_, json.dumps(buttons)]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+
+    def b(self, path, help_):
+        return {"path": path, "help": help_}
+
+    def real(self):  # 2026-12-18 실측 구조
+        return [self.b(self.BAR + [i], h) for i, h in
+                ((2, "Home"), (3, "Screenshot"), (4, "Record Screen"), (5, "Rotate Right"),
+                 (7, "Closed"), (8, "Partially Open"), (9, "Open"))]
+
+    def test_real_layout(self):
+        btns = self.real()
+        for i, x in enumerate(btns):
+            if x["help"] in ("Closed", "Partially Open", "Open", "Rotate Right"):
+                cp = self.jxa("pick", x["help"], btns)
+                self.assertEqual(cp.stdout.strip(), str(i), cp.stderr)
+        cp = self.jxa("bar", "-", btns)
+        self.assertEqual(cp.stdout.split(), "Home Screenshot Record Screen Rotate Right Closed Partially Open Open".split())
+
+    def test_two_bars_refused(self):
+        other = [self.b([0, 0, 0, 1, 0, i], h) for i, h in ((0, "Closed"), (1, "Open"))]
+        cp = self.jxa("pick", "Open", self.real() + other)
+        self.assertNotEqual(cp.returncode, 0)
+        self.assertIn("하나로 정하지 못했습니다", cp.stderr)
+
+    def test_duplicate_target_refused(self):
+        cp = self.jxa("pick", "Open", self.real() + [self.b(self.BAR + [12], "Open")])
+        self.assertNotEqual(cp.returncode, 0)
+        self.assertIn("Open (2개", cp.stderr)
+
+    def test_missing_target_refused(self):
+        btns = [x for x in self.real() if x["help"] != "Rotate Right"]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertNotEqual(cp.returncode, 0)
+        self.assertIn("찾지 못했습니다", cp.stderr)
+
+    def test_split_groups_widen(self):
+        # Home·Rotate Right 묶음과 자세 묶음이 그룹으로 나뉜 레이아웃: Rotate Right는 한 단계 넓혀 찾는다 (PR #70 S1)
+        btns = [self.b(self.BAR + [0, i], h) for i, h in ((0, "Home"), (1, "Rotate Right"))] + \
+               [self.b(self.BAR + [1, i], h) for i, h in ((0, "Closed"), (1, "Partially Open"), (2, "Open"))]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertEqual(cp.stdout.strip(), "1", cp.stderr)
+        cp = self.jxa("pick", "Closed", btns)
+        self.assertEqual(cp.stdout.strip(), "2", cp.stderr)
+
+    def test_bar_list_excludes_same_depth_neighbors(self):
+        # 같은 깊이의 다른 영역 버튼(Library)은 duo buttons에 섞지 않는다 (PR #70 S6')
+        cp = self.jxa("bar", "-", self.real() + [self.b([0, 0, 0, 1, 0, 0], "Library")])
+        self.assertNotIn("Library", cp.stdout, cp.stderr)
+        self.assertIn("Rotate Right", cp.stdout)
+
+    def test_far_target_refused(self):
+        # 막대에서 Rotate Right가 숨었을 때 먼 곳의 같은 이름 버튼을 누르지 않는다 (PR #70 S7)
+        btns = [x for x in self.real() if x["help"] != "Rotate Right"] + [self.b([0, 0, 0, 2, 1, 4], "Rotate Right")]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertNotEqual(cp.returncode, 0, cp.stdout)
+
+    def test_screen_sibling_target_refused(self):
+        # 막대에서 Rotate Right가 숨었을 때, 같은 부모 아래 기기 화면(앱) 트리의 같은 이름 버튼을 누르지 않는다 (PR #70 S11)
+        btns = [x for x in self.real() if x["help"] != "Rotate Right"] + \
+               [self.b([0, 0, 0, 0, 2, 4], "Rotate Right"), self.b([0, 0, 0, 0, 2, 5], "Like")]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertNotEqual(cp.returncode, 0, cp.stdout)
+        cp = self.jxa("bar", "-", btns)
+        self.assertNotIn("Rotate Right", cp.stdout.split("\n"))
+
+    def test_lone_screen_target_refused(self):
+        # 형제 없이 혼자인 앱 화면 버튼(help가 Rotate Right)도 누르지 않는다 (PR #70 S12)
+        btns = [x for x in self.real() if x["help"] != "Rotate Right"] + [self.b([0, 0, 0, 0, 2, 4], "Rotate Right")]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertNotEqual(cp.returncode, 0, cp.stdout)
+        cp = self.jxa("bar", "-", btns)
+        self.assertNotIn("Rotate Right", cp.stdout.split("\n"))
+
+    def test_bar_list_undetermined_still_lists(self):
+        # 막대를 정하지 못해도 진단용으로 이름을 보여 준다 (PR #70 N7)
+        cp = self.jxa("bar", "-", [self.b(self.BAR + [7], "Closed"), self.b(self.BAR + [5], "Rotate Right")])
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertIn("막대 미확정", cp.stdout)
+
+    def test_each_button_wrapped_in_group(self):
+        btns = [self.b(self.BAR + [i, 0], h) for i, h in ((5, "Rotate Right"), (7, "Closed"), (9, "Open"))]
+        cp = self.jxa("pick", "Open", btns)
+        self.assertEqual(cp.stdout.strip(), "2", cp.stderr)
 
 if __name__ == "__main__":
     unittest.main()

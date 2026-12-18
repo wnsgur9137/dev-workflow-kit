@@ -27,6 +27,7 @@ import concurrent.futures as cf
 import contextlib
 import datetime as dt
 import fcntl
+import getpass
 import html
 import json
 import os
@@ -624,23 +625,77 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
 
 # ---------------------------------------------------------------- Duo 자세
 
-def gui_session() -> bool:
-    """잠기지 않았는지까지는 모르지만, 적어도 GUI 로그인 세션(Aqua)인지 본다. SSH·launchd 백그라운드면 False."""
-    cp = run_cmd(["launchctl", "managername"], timeout=10, check=False)
-    return cp.stdout.strip() == "Aqua"
+class _NoConsole:
+    """표지: ioreg는 읽었지만 화면 앞 세션이 없음(로그인 창·사용자 전환 중)."""
+
+
+NO_CONSOLE = _NoConsole()
+
+
+def _console_session() -> dict | _NoConsole | None:
+    """화면 앞(콘솔) 세션 정보. ioreg의 IOConsoleUsers에서 콘솔에 있는 항목을 고른다.
+    읽지 못하면 None, 읽었지만 화면 앞 세션이 없으면 NO_CONSOLE."""
+    cp = run_cmd(["ioreg", "-n", "Root", "-d1", "-a"], timeout=10, check=False)
+    if cp.returncode != 0 or not cp.stdout.strip():
+        return None
+    try:
+        root = plistlib.loads(cp.stdout.encode())
+    except Exception:
+        return None
+    if not isinstance(root, dict):
+        return None
+    users = root.get("IOConsoleUsers")
+    if not isinstance(users, list):  # 구조가 다른 macOS — 판정하지 않고 launchctl로
+        return None
+    for u in users:
+        if isinstance(u, dict) and u.get("kCGSSessionOnConsoleKey"):
+            return u
+    return NO_CONSOLE
+
+
+def _is_me(con: dict) -> bool:
+    uid = con.get("kCGSSessionUserIDKey")
+    if isinstance(uid, int):  # 환경 변수(USER·LOGNAME)에 기대지 않는다
+        return uid == os.getuid()
+    return con.get("kCGSSessionUserNameKey") == getpass.getuser()
+
+
+def gui_check() -> None:
+    """이 사용자가 화면 앞에 로그인해 있고 화면이 잠기지 않았는지 본다. 아니면 DRError(5).
+    launchctl managername이 Background여도(터미널 앱·tmux 서버가 로그인 전에 떴을 때) 화면 앞 사용자가 나면
+    System Events·Device Hub를 다룰 수 있다. 화면이 잠기면 Device Hub 창이 접근성에서 사라진다(2026-12-18 실측)."""
+    con = _console_session()
+    if con is None:  # ioreg를 못 읽으면 예전 판정(Aqua 세션)으로
+        cp = run_cmd(["launchctl", "managername"], timeout=10, check=False)
+        if cp.stdout.strip() != "Aqua":
+            raise DRError("GUI 로그인 세션에서 실행해야 합니다(지금은 백그라운드 세션이라 Device Hub를 조작할 수 없음)", 5)
+        return
+    if con is NO_CONSOLE:
+        raise DRError("화면 앞에 로그인한 사용자가 없습니다(로그인 창·사용자 전환 중) — 이 사용자로 로그인한 화면에서 하세요", 5)
+    if not _is_me(con):
+        raise DRError("이 사용자로 GUI에 로그인해야 합니다(지금 화면 앞은 다른 사용자)", 5)
+    if con.get("CGSSessionScreenIsLocked"):
+        raise DRError("Mac 화면이 잠겨 있습니다 — 잠금을 풀고 다시 하세요(잠기면 Device Hub 창을 다룰 수 없음)", 5)
+
+
+# 손쉬운 사용 권한 오류 문구. -1719는 "권한 없음"과 "유효하지 않은 인덱스(창 없음)"가 함께 쓰는 코드라 문구로 가른다.
+# 한국어 System Events: "…에 보조 접근이 허용되지 않습니다." · "보조 기기에 대한 연결이 비활성화되었습니다."
+# "not allowed"·"허용되지 않"만으로는 가르지 않는다 — "Access not allowed"(-10003)·"사용자 상호 작용이 허용되지 않습니다"(-1713)는 권한 문제가 아니다.
+_PERMISSION_RE = re.compile(r"\(-25211\)|assistive|보조 (접근|기기)|손쉬운 사용", re.I)
 
 
 def _jxa(device_name: str, action: str, arg: str = "") -> subprocess.CompletedProcess:
-    if not gui_session():
-        raise DRError("GUI 로그인 세션에서 실행해야 합니다(지금은 백그라운드 세션이라 Device Hub를 조작할 수 없음)", 5)
+    gui_check()
     cmd = ["osascript", "-l", "JavaScript", str(HERE / "duo_posture.js"), device_name, action]
     if arg:
         cmd.append(arg)
     cp = run_cmd(cmd, timeout=60, check=False)
     if cp.returncode != 0:
         err = cp.stderr.strip()
-        if re.search(r"\((-1719|-25211)\)", err) or "assistive" in err.lower() or "손쉬운 사용" in err:
+        if _PERMISSION_RE.search(err):
             raise DRError("손쉬운 사용 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용)", 5)
+        if "Device Hub 창이 없습니다" in err or re.search(r"\(-1719\)", err):
+            raise DRError("Device Hub 창을 찾지 못했습니다 — 화면 잠김을 풀거나 Device Hub에서 File → New Window", 5)
         if re.search(r"\((-10810|-600)\)", err):
             raise DRError("GUI 로그인 세션에서 실행해야 합니다(System Events·Device Hub를 열 수 없음)", 5)
         raise DRError(f"Device Hub 조작 실패: {err[:300]}")
@@ -678,18 +733,35 @@ def _press(name: str, button: str) -> None:
     time.sleep(float(os.environ.get("DR_POSTURE_WAIT", "3")))
 
 
-def _inner_orientation(run: Path, udid: str) -> int:
-    """펼친 상태의 안쪽 화면이 가로면 0, 세로면 1. 버튼을 눌렀다는 사실 대신 찍은 이미지로 판정한다.
-    좌·우(또는 위·아래) 어느 쪽으로 돌았는지는 크기로 알 수 없다."""
-    tmp = run / "shots" / f".orientation-{os.getpid()}.png"
+def _screen_size(run: Path, udid: str, display: str) -> tuple[int, int]:
+    tmp = run / "shots" / f".probe-{display}-{os.getpid()}.png"
     try:
-        cp = simctl("io", udid, "screenshot", "--display=primary-1", str(tmp), timeout=20, check=False)
+        cp = simctl("io", udid, "screenshot", f"--display={display}", str(tmp), timeout=20, check=False)
         if cp.returncode != 0 or not tmp.exists():
-            raise DRError("안쪽 화면을 찍지 못했습니다")
-        w, h = png_size(tmp)
+            raise DRError(f"{display} 화면을 찍지 못했습니다")
+        return png_size(tmp)
     finally:
         tmp.unlink(missing_ok=True)
-    return 0 if w > h else 1
+
+
+def _stable_orientation(run: Path, udid: str, display: str) -> int:
+    """화면이 가로면 0, 세로면 1. 돌아가는 도중에 찍으면 틀리게 읽을 수 있어 1초 간격으로 두 번 같게 읽힐 때만 믿는다
+    (2026-12-18 실측에서 닫힘 사진이 검은 가로 화면으로 찍힌 일이 있음). 크기만 보고 밝기는 보지 않는다."""
+    last = None
+    for i in range(5):
+        w, h = _screen_size(run, udid, display)
+        o = 0 if w > h else 1
+        if o == last:
+            return o
+        last = o
+        if i < 4:
+            time.sleep(1)
+    raise DRError(f"{display} 화면 방향이 안정되지 않습니다")
+
+
+def _inner_orientation(run: Path, udid: str) -> int:
+    """펼친 상태의 안쪽 화면 방향. 좌·우(또는 위·아래) 어느 쪽으로 돌았는지는 크기로 알 수 없다."""
+    return _stable_orientation(run, udid, "primary-1")
 
 
 def _rotate_to(run: Path, udid: str, name: str, want: int) -> None:
@@ -713,6 +785,12 @@ def duo_set(run: Path, udid: str, posture: str) -> str:
         if posture == "closed":
             _rotate_to(run, udid, name, 0)
             _press(name, "Closed")
+            try:
+                outer = _stable_orientation(run, udid, "primary")
+            except DRError as e:
+                raise DRError(f"닫힘 뒤 바깥 화면을 확인하지 못했습니다: {e}") from e
+            if outer == 0:  # 닫힘은 세로로 찍는다 — 가로면 자세가 예상과 다르다
+                raise DRError("닫힘 뒤 바깥 화면이 가로입니다 — 자세를 확인하고 다시 하세요")
             return "primary"
         _rotate_to(run, udid, name, 1 if posture.startswith("rot") else 0)
         if posture.endswith("half"):
@@ -876,6 +954,9 @@ def main(argv: list[str]) -> int:
                 btns = duo_buttons(pos[1])
                 for b in btns:
                     print(b)
+                if btns and btns[0] == "(막대 미확정)":  # 진단용 목록 — 누를 수 없으니 통과시키지 않는다
+                    print("자세 막대를 하나로 정하지 못했습니다", file=sys.stderr)
+                    return 1
                 missing = [b for b in DUO_BUTTONS if b not in btns]
                 if missing:
                     print(f"없는 버튼: {', '.join(missing)}", file=sys.stderr)
