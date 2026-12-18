@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+## [3.7.0] - 2026-12-18
+
+### 추가
+- `design-review`: `--platform=macos` — 이 Mac에서 macOS 앱 창을 창 크기(`min` 앱의 최소 · `default` 처음 여는 크기 · `wide` 화면의 90%, `--window-sizes`)마다 라이트·다크로 찍습니다. 검토하는 동안 시스템을 다크로 두고 라이트는 그 앱 설정(`NSRequiresAquaSystemAppearance`)으로 다시 띄워 찍습니다(실행 인자로는 앱만 바꿀 수 없음). 창만 그림자 없이 찍고(`screencapture -l`), 접근성 요소 목록을 남기고, 정한 이름의 요소 하나만 누를 수 있습니다. 끝날 때·중단될 때 앱을 끄고 시스템 화면 모드와 앱 설정 도메인 전체(검토 중 앱이 기억한 창 크기 포함)를 원래대로 돌립니다. 검토할 앱이 이미 실행 중이면 시작하지 않고, 같은 앱이 떠 있으면 설정을 되돌리지 않고 알립니다. 샌드박스 앱은 설정을 되돌릴 수 없어 거부하고, 시스템 화면 모드가 전역이라 macOS 검토는 한 번에 하나만 돕니다. 도우미 `mac_review.py`·`mac_window.swift`·`mac_ax.js`. 설계: ADR-013.
+
 ## [3.6.1] - 2026-12-18
 
 ### 수정
@@ -156,7 +161,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.6.1...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.7.0...HEAD
+[3.7.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.7.0
 [3.6.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.6.1
 [3.6.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.6.0
 [3.5.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.5.0
