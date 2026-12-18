@@ -257,7 +257,7 @@ macOS 앱은 사용자의 실제 데스크톱에서 돌고, 일반 앱이 따르
 | E2 | 손쉬운 사용 API로 SwiftUI·AppKit 창 크기를 바꿀 수 있는지 | 같은 앱 · **미실험** (GUI 로그인 세션 필요) |
 | E3 | `mobilebuildmcp ui-automation` CLI를 여러 기기에 동시에 호출해도 안전한지 | 시뮬레이터 2대 · **조건부 안전**: 처음 동시 호출은 세션 생성 시간 초과로 실패, 기기마다 차례로 한 번 데운 뒤에는 동시 호출 성공 |
 | E4 | MobileBuildMCP UI 자동화에 macOS 권한이 따로 필요한지 | 권한 상태 확인 후 실행 · **필요 없음**: 손쉬운 사용·GUI가 없는 백그라운드 세션에서도 동작 |
-| E5 | Duo의 `primary`·`primary-1` 짝과 자세 버튼 이름이 Xcode 27.3에서도 같은지 | Duo 시뮬레이터 · **화면 짝 확인**(primary 466×678pt 바깥, primary-1 669×951pt 안쪽, 닫힘에서 primary-1은 검은 화면). 버튼 이름은 12-15 MoaMoa 실측으로 대신(GUI 세션 없어 재확인 못 함), 실행 때 `duo buttons`로 확인 |
+| E5 | Duo의 `primary`·`primary-1` 짝과 자세 버튼 이름이 Xcode 27.3에서도 같은지 | Duo 시뮬레이터 · **화면 짝 확인**(primary 466×678pt 바깥, primary-1 669×951pt 안쪽, 닫힘에서 primary-1은 검은 화면). 버튼 이름은 12-15 MoaMoa 실측으로 대신(GUI 세션 없어 재확인 못 함), 실행 때 `duo buttons`로 확인. **12-18 GUI 세션에서 재확인**(버튼 넷 같음, 텐트 없음, ADR-012) |
 | E6 | Device Hub 메뉴에 텐트 등 다른 자세가 있는지 | Device Hub 메뉴 막대 탐색 · 12-15 MoaMoa 실측(텐트 버튼 없음)으로 대신, 실행 때 새 버튼이 보이면 보고 |
 
 ## 13. 인자

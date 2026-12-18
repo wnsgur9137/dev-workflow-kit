@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import getpass
 import json
 import os
 import plistlib
@@ -50,6 +51,8 @@ class FakeSim:
         self.buttons = ["Closed", "Partially Open", "Open", "Rotate Right", "Home"]
         self.osa_error = ""
         self.session = "Aqua"
+        self.console = None  # None이면 ioreg 실패를 흉내 낸다
+        self.locked = False
         types = root / "types"
         self.bundles = {}
         for tid, displays in {
@@ -71,6 +74,12 @@ class FakeSim:
         self.calls.append(cmd)
         if cmd[0] == "launchctl":
             return self.cp(cmd, out=self.session + "\n")
+        if cmd[0] == "ioreg":
+            if self.console is None:  # ioreg를 못 읽음 → launchctl 판정으로
+                return self.cp(cmd, rc=1)
+            users = [{"kCGSSessionOnConsoleKey": True, "kCGSSessionUserNameKey": self.console,
+                      "CGSSessionScreenIsLocked": self.locked}]
+            return self.cp(cmd, out=plistlib.dumps({"IOConsoleUsers": users}).decode())
         if cmd[0] == "osascript":
             res = self.osa(cmd)
         else:
@@ -653,6 +662,35 @@ class DuoTest(Base):
         self.assertEqual(e.exception.code, 5)
         self.assertFalse(any(c[0] == "osascript" for c in self.sim.calls[-2:]))  # GUI가 아니면 누르지 않는다
         self.sim.session = "Aqua"
+
+    def test_gui_check_console_and_lock(self):
+        # 백그라운드 세션이어도 콘솔 사용자가 나면 GUI를 다룰 수 있다 (2026-12-18 실측)
+        self.sim.session = "Background"
+        self.sim.console = getpass.getuser()
+        self.assertIn("Partially Open", dr.duo_buttons(DUO))
+        for console, locked, word in (("root", False, "로그인"), (getpass.getuser(), True, "잠겨")):
+            self.sim.console, self.sim.locked = console, locked
+            n = len(self.sim.calls)
+            with self.assertRaises(dr.DRError) as e:
+                dr.duo_buttons(DUO)
+            self.assertEqual(e.exception.code, 5)
+            self.assertIn(word, str(e.exception))
+            self.assertFalse(any(c[0] == "osascript" for c in self.sim.calls[n:]))  # 누르지 않는다
+        # Aqua여도 화면이 잠기면 멈춘다
+        self.sim.session = "Aqua"
+        with self.assertRaises(dr.DRError):
+            dr.duo_buttons(DUO)
+
+    def test_window_missing_is_not_permission(self):
+        # -1719는 권한 없음과 "유효하지 않은 인덱스"(창 없음)가 함께 쓴다 — 창 없음을 권한으로 안내하지 않는다
+        self.sim.osa_error = "duo_posture.js: execution error: Error: Error: 유효하지 않은 인덱스입니다. (-1719)"
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_buttons(DUO)
+        self.assertEqual(e.exception.code, 5)
+        self.assertIn("Device Hub 창", str(e.exception))
+        self.assertNotIn("권한", str(e.exception))
+
+    def test_osa_server_error(self):
         self.sim.osa_error = "execution error: (-10810)"
         with self.assertRaises(dr.DRError) as e:
             dr.duo_buttons(DUO)

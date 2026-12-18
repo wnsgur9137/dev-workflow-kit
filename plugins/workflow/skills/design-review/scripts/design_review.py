@@ -27,6 +27,7 @@ import concurrent.futures as cf
 import contextlib
 import datetime as dt
 import fcntl
+import getpass
 import html
 import json
 import os
@@ -624,23 +625,51 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
 
 # ---------------------------------------------------------------- Duo 자세
 
-def gui_session() -> bool:
-    """잠기지 않았는지까지는 모르지만, 적어도 GUI 로그인 세션(Aqua)인지 본다. SSH·launchd 백그라운드면 False."""
-    cp = run_cmd(["launchctl", "managername"], timeout=10, check=False)
-    return cp.stdout.strip() == "Aqua"
+def _console_session() -> dict | None:
+    """콘솔(화면 앞) 세션 정보. ioreg의 IOConsoleUsers에서 콘솔에 있는 항목을 고른다. 읽지 못하면 None."""
+    cp = run_cmd(["ioreg", "-n", "Root", "-d1", "-a"], timeout=10, check=False)
+    if cp.returncode != 0 or not cp.stdout.strip():
+        return None
+    try:
+        root = plistlib.loads(cp.stdout.encode())
+    except Exception:
+        return None
+    users = root.get("IOConsoleUsers") if isinstance(root, dict) else None
+    for u in users or []:
+        if isinstance(u, dict) and u.get("kCGSSessionOnConsoleKey"):
+            return u
+    return None
+
+
+def gui_check() -> None:
+    """이 사용자가 GUI에 로그인해 있고 화면이 잠기지 않았는지 본다. 아니면 DRError(5).
+    launchctl managername이 Background여도(터미널 앱·tmux 서버가 로그인 전에 떴을 때) 콘솔 사용자가 나면
+    System Events·Device Hub를 다룰 수 있다. 화면이 잠기면 Device Hub 창이 접근성에서 사라진다(2026-12-18 실측)."""
+    con = _console_session()
+    if con is None:  # ioreg를 못 읽으면 예전 판정(Aqua 세션)으로
+        cp = run_cmd(["launchctl", "managername"], timeout=10, check=False)
+        if cp.stdout.strip() != "Aqua":
+            raise DRError("GUI 로그인 세션에서 실행해야 합니다(지금은 백그라운드 세션이라 Device Hub를 조작할 수 없음)", 5)
+        return
+    if con.get("kCGSSessionUserNameKey") != getpass.getuser():
+        raise DRError("이 사용자로 GUI에 로그인해야 합니다(지금 화면 앞은 로그인 창이거나 다른 사용자)", 5)
+    if con.get("CGSSessionScreenIsLocked"):
+        raise DRError("Mac 화면이 잠겨 있습니다 — 잠금을 풀고 다시 하세요(잠기면 Device Hub 창을 다룰 수 없음)", 5)
 
 
 def _jxa(device_name: str, action: str, arg: str = "") -> subprocess.CompletedProcess:
-    if not gui_session():
-        raise DRError("GUI 로그인 세션에서 실행해야 합니다(지금은 백그라운드 세션이라 Device Hub를 조작할 수 없음)", 5)
+    gui_check()
     cmd = ["osascript", "-l", "JavaScript", str(HERE / "duo_posture.js"), device_name, action]
     if arg:
         cmd.append(arg)
     cp = run_cmd(cmd, timeout=60, check=False)
     if cp.returncode != 0:
         err = cp.stderr.strip()
-        if re.search(r"\((-1719|-25211)\)", err) or "assistive" in err.lower() or "손쉬운 사용" in err:
+        # -1719는 "권한 없음"과 "유효하지 않은 인덱스(창 없음)"가 함께 쓰는 코드라 문구로 가른다
+        if "-25211" in err or "assistive" in err.lower() or "손쉬운 사용" in err:
             raise DRError("손쉬운 사용 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용)", 5)
+        if "Device Hub 창이 없습니다" in err or re.search(r"\(-1719\)", err):
+            raise DRError("Device Hub 창을 찾지 못했습니다 — 화면 잠김을 풀거나 Device Hub에서 File → New Window", 5)
         if re.search(r"\((-10810|-600)\)", err):
             raise DRError("GUI 로그인 세션에서 실행해야 합니다(System Events·Device Hub를 열 수 없음)", 5)
         raise DRError(f"Device Hub 조작 실패: {err[:300]}")
