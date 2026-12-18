@@ -50,6 +50,8 @@ class FakeMac:
         self.ignore_term: set[int] = set()
         self.ignore_kill: set[int] = set()
         self.jxa_out = ""
+        self.capture_helper_broken = False
+        self.entitlements: dict | None = None
         self.launched_keys: list[dict] = []
 
     def cp(self, cmd, out="", err="", rc=0):
@@ -134,10 +136,16 @@ class FakeMac:
             if sub == "screen":
                 return self.cp(cmd, out=f"{self.screen[0]}\t{self.screen[1]}\n")
             if sub == "capture-access":
-                return self.cp(cmd, rc=0 if self.capture_access else 1)
+                if self.capture_helper_broken:
+                    return self.cp(cmd, err="error: compile failed", rc=1)
+                return self.cp(cmd, out="granted\n" if self.capture_access else "denied\n")
             if self.window_shows and int(cmd[3]) in self.procs:
                 return self.cp(cmd, out=f"77\t{self.window[0]}\t{self.window[1]}\n")
             return self.cp(cmd, rc=1)
+        if c == "codesign":
+            if self.entitlements is None:
+                return self.cp(cmd, out="", rc=0)
+            return self.cp(cmd, out="Executable=/x\n" + plistlib.dumps(self.entitlements).decode())
         if c == "screencapture":
             if self.capture_fails:
                 return self.cp(cmd, err="could not create image from window", rc=1)
@@ -153,13 +161,13 @@ class MacTest(unittest.TestCase):
         self.env = os.environ.get("DR_STATE_DIR")
         os.environ["DR_STATE_DIR"] = str(self.tmp / "state")
         self.mac = FakeMac()
-        self._saved = (dr.run_cmd, mr.time.sleep, mr.time.monotonic, mr._helper, mr._sandboxed)
+        self._saved = (dr.run_cmd, mr.time.sleep, mr.time.monotonic, mr._helper, mr._has_container)
         dr.run_cmd = self.mac
         mr.time.sleep = lambda s: None
         clock = iter(range(0, 10 ** 6))
         mr.time.monotonic = lambda: next(clock)  # 호출마다 1초씩 흐른다
         mr._helper = lambda: ["swift", "mac_window.swift"]
-        mr._sandboxed = lambda b: False
+        mr._has_container = lambda b: False
         self.run_dir = self._mk_run("run")
         self.app = self._mk_app("App", BUNDLE)
 
@@ -175,7 +183,7 @@ class MacTest(unittest.TestCase):
         return app
 
     def tearDown(self):
-        dr.run_cmd, mr.time.sleep, mr.time.monotonic, mr._helper, mr._sandboxed = self._saved
+        dr.run_cmd, mr.time.sleep, mr.time.monotonic, mr._helper, mr._has_container = self._saved
         if self.env is None:
             os.environ.pop("DR_STATE_DIR", None)
         else:
@@ -256,11 +264,81 @@ class MacTest(unittest.TestCase):
                 mr.save(self.run_dir, bad)
             self.assertEqual(e.exception.code, 2)
 
-    def test_save_refuses_sandboxed_app(self):
-        mr._sandboxed = lambda b: True
+    def test_save_refuses_bundle_with_container(self):
+        mr._has_container = lambda b: True
         with self.assertRaises(dr.DRError) as e:
             mr.save(self.run_dir, BUNDLE)
         self.assertEqual(e.exception.code, 2)
+        self.assertIn("남아 있습니다", str(e.exception))
+
+    def test_has_container_real(self):
+        mr._has_container = self._saved[4]
+        home = self.tmp / "home"
+        (home / "Library" / "Containers" / BUNDLE).mkdir(parents=True)
+        orig = mr.Path.home
+        mr.Path.home = staticmethod(lambda: home)
+        try:
+            self.assertTrue(mr._has_container(BUNDLE))
+            self.assertFalse(mr._has_container(OTHER))
+        finally:
+            mr.Path.home = orig
+
+    def test_launch_refuses_sandboxed_app(self):
+        # W8: 컨테이너가 아직 없는 첫 실행도 entitlements로 거부한다
+        mr.save(self.run_dir, BUNDLE)
+        self.mac.entitlements = {"com.apple.security.app-sandbox": True}
+        with self.assertRaises(dr.DRError) as e:
+            mr.launch(self.run_dir, str(self.app), "light")
+        self.assertEqual(e.exception.code, 2)
+        self.assertFalse(any(c[0] == "open" for c in self.mac.calls))
+        self.assertNotIn("NSRequiresAquaSystemAppearance", self.mac.domains[BUNDLE])
+        self.mac.entitlements = {"com.apple.security.get-task-allow": True}
+        mr.launch(self.run_dir, str(self.app), "light")  # 샌드박스가 아니면 된다
+
+    def test_lock_not_stolen_while_saving(self):
+        # W6: 다른 실행이 상태를 저장하는 동안(잠금만 잡힘) 잠금을 빼앗지 않는다
+        other = self._mk_run("run2")
+        mr.store(other, {"bundle": OTHER, "saving": True, "saver_pid": os.getpid(), "restored": False})
+        dr.acquire_lock(mr.LOCK_NAME, other)
+        with self.assertRaises(dr.DRError) as e:
+            mr.save(self.run_dir, BUNDLE)
+        self.assertEqual(e.exception.code, 6)
+        self.assertFalse((self.run_dir / mr.STATE_FILE).exists())
+        # 저장하던 프로세스가 죽었으면 놓아 준다
+        mr.store(other, {"bundle": OTHER, "saving": True, "saver_pid": 999999, "restored": False})
+        orig = dr._pid_alive
+        dr._pid_alive = lambda pid: pid != 999999
+        try:
+            mr.save(self.run_dir, BUNDLE)
+        finally:
+            dr._pid_alive = orig
+
+    def test_save_refuses_used_run_dir(self):
+        mr.save(self.run_dir, BUNDLE)
+        mr.restore(self.run_dir)
+        with self.assertRaises(dr.DRError) as e:
+            mr.save(self.run_dir, BUNDLE)
+        self.assertEqual(e.exception.code, 6)
+
+    def test_partial_restore_blocks_relaunch(self):
+        # W7: 일부만 되돌린 실행으로 다시 찍지 않는다(다음 restore가 건너뛴 단계를 놓친다)
+        self.start("light")
+        self.mac.import_fails = True
+        self.assertTrue(mr.restore(self.run_dir))
+        with self.assertRaises(dr.DRError) as e:
+            mr.launch(self.run_dir, str(self.app), "light")
+        self.assertEqual(e.exception.code, 6)
+        self.mac.import_fails = False
+        self.assertEqual(mr.restore(self.run_dir), [])
+        self.assertNotIn("NSRequiresAquaSystemAppearance", self.mac.domains[BUNDLE])
+
+    def test_capture_helper_failure_is_not_permission(self):
+        # S10
+        self.mac.capture_helper_broken = True
+        with self.assertRaises(dr.DRError) as e:
+            mr.save(self.run_dir, BUNDLE)
+        self.assertEqual(e.exception.code, 1)
+        self.assertIn("도우미", str(e.exception))
 
     def test_save_export_failure_changes_nothing_and_frees_lock(self):
         # C1: 설정을 읽지 못하면 "없음"으로 보지 않고 멈춘다 — 되돌릴 때 사용자 설정을 지우지 않게
@@ -332,6 +410,9 @@ class MacTest(unittest.TestCase):
         with self.assertRaises(dr.DRError):
             mr.launch(self.run_dir, str(self.app), "light")
         self.mac.procs[777] = BUNDLE  # 늦게 뜸
+        with self.assertRaises(dr.DRError) as e:  # N6: 다시 띄우려 하면 늦게 뜬 앱이라고 알린다
+            mr.launch(self.run_dir, str(self.app), "light")
+        self.assertIn("늦게", str(e.exception))
         failed = mr.restore(self.run_dir)
         self.assertTrue(any("떠 있습니다" in f for f in failed), failed)
         self.assertIn(777, self.mac.procs)  # 끄지 않는다
@@ -432,6 +513,29 @@ class MacTest(unittest.TestCase):
         failed = mr.restore(self.run_dir)
         self.assertTrue(any("백업" in f for f in failed), failed)
         self.assertEqual(self.mac.domains[BUNDLE]["UserKey"], "keep")
+
+    def test_helper_cache(self):
+        # S9: 컴파일이 되면 확인 뒤 캐시, 안 되면 해석 실행. 임시 파일은 남기지 않는다
+        mr._helper = self._saved[3]
+        compiled = []
+
+        def fake(cmd, timeout=120, check=True):
+            if cmd[0] == "swiftc":
+                Path(cmd[3]).write_text("bin")
+                compiled.append(cmd[3])
+                return subprocess.CompletedProcess(cmd, 0 if self.compile_ok else 1, "", "")
+            if cmd[0].endswith(".tmp"):
+                return subprocess.CompletedProcess(cmd, 0, "1\t1\n", "")
+            raise AssertionError(cmd)
+        dr.run_cmd = fake
+        self.compile_ok = False
+        self.assertEqual(mr._helper()[0], "swift")
+        self.compile_ok = True
+        first = mr._helper()
+        self.assertTrue(first[0].startswith(str(dr.state_root())))
+        self.assertEqual(mr._helper(), first)  # 다시 컴파일하지 않는다
+        self.assertEqual(len(compiled), 2)
+        self.assertEqual(list((dr.state_root() / "bin").glob("*.tmp")), [])
 
     def test_cli_codes(self):
         mr.save(self.run_dir, BUNDLE)

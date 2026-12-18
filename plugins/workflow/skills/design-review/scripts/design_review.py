@@ -299,11 +299,17 @@ def _lock_held(owner: str, name: str) -> bool:
             return False
         if name.startswith("mac-"):  # macOS 검토(mac_review.py)의 잠금 — 그 실행의 mac-state.json
             try:
-                return not json.loads((run / "mac-state.json").read_text()).get("restored")
+                st = json.loads((run / "mac-state.json").read_text())
             except FileNotFoundError:
-                return False  # save가 상태를 쓰기 전에 끝남(실패하면 save가 잠금을 푼다)
+                return True  # iOS와 같이 잡힌 것으로 본다(save는 잠금 전에 상태를 쓴다)
             except (OSError, ValueError):
                 return True
+            if st.get("saving"):  # 저장 중 — 저장하던 프로세스가 죽었으면 놓아 준다
+                try:
+                    return _pid_alive(int(st.get("saver_pid", 0)))
+                except (TypeError, ValueError):
+                    return False
+            return not st.get("restored")
         try:
             rec = json.loads((run / "device-state.json").read_text())["devices"].get(name)
         except FileNotFoundError:

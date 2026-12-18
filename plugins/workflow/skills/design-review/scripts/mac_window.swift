@@ -2,7 +2,7 @@
 //
 // 사용: swift mac_window.swift window <pid>   → "<창 ID>\t<가로>\t<세로>" (그 프로세스의 화면에 보이는 일반 창 중 맨 앞 것, 포인트)
 //       swift mac_window.swift screen         → "<가로>\t<세로>" (주 화면 — 메뉴 막대가 있는 화면 — 의 쓸 수 있는 영역: 메뉴 막대·Dock 제외, 포인트)
-//       swift mac_window.swift capture-access → 화면 기록 권한이 있으면 0, 없으면 1 (묻는 창을 띄우지 않는다)
+//       swift mac_window.swift capture-access → "granted" 또는 "denied" (화면 기록 권한, 묻는 창을 띄우지 않는다)
 // 종료 코드: 0 성공 · 1 없음 · 2 인자 오류
 // 창 목록은 앞에서 뒤 순서다. 레이어 0(일반 창)만 보고, 메뉴 막대 같은 아주 작은 창은 뺀다.
 import AppKit
@@ -31,7 +31,7 @@ case "screen":
     let f = s.visibleFrame
     print("\(Int(f.width))\t\(Int(f.height))")
 case "capture-access":
-    exit(CGPreflightScreenCaptureAccess() ? 0 : 1)
+    print(CGPreflightScreenCaptureAccess() ? "granted" : "denied")
 default:
     exit(2)
 }

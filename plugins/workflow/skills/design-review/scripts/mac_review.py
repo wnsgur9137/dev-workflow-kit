@@ -16,8 +16,9 @@
   `defaults export`로 실행 폴더에 두고(없는 도메인도 빈 plist로) 끝날 때 지우고 `defaults import`로 통째로 되돌린다(import는 합치기라
   먼저 지운다). 백업 파일이 없거나 읽히지 않으면 지우지 않는다. 그 앱이 떠 있으면(검토가 끄지 못했거나 사용자가 다시 띄움) 설정을
   되돌리지 않고 실패로 알린다. 첫 실행 전에는 기억된 창 위치를 지워 앱의 기본 크기로 연다.
-  샌드박스 앱(`~/Library/Containers/<bundle>`가 있음)은 설정이 컨테이너에 있어 이 방법이 맞지 않으므로 거부한다 → 샌드박스를 끈
-  검토용 빌드(bundle ID도 바꿈)로 찍는다(ADR-013).
+  샌드박스 앱(entitlements에 `com.apple.security.app-sandbox`)은 설정이 컨테이너에 있어 이 방법이 맞지 않으므로 launch에서 거부하고,
+  컨테이너(`~/Library/Containers/<bundle>`)가 이미 있는 bundle도 save에서 거부한다 → 샌드박스를 끈 검토용 빌드(bundle ID도 바꿈)로
+  찍는다(ADR-013).
 창 크기 (실험 E2): System Events `set size of window 1`이 AppKit·SwiftUI 모두 된다. 최소 크기·화면 높이는 앱이 지킨다.
 촬영: `screencapture -x -o -l <창 ID>` — 그 창만, 그림자 없이. 화면 기록 권한은 save에서 미리 확인한다.
 
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import plistlib
 import re
 import sys
@@ -82,6 +84,8 @@ def _live(run: Path) -> dict:
     data = load(run)
     if data.get("restored"):
         raise DRError(f"이미 되돌린 실행입니다 — 다시 찍으려면 새 실행 폴더에서 save부터: {run}", 6)
+    if data.get("saving") or data.get("domain_restored") or data.get("appearance_restored"):
+        raise DRError(f"저장 중이거나 되돌리는 중인 실행입니다 — restore를 끝내고 새 실행 폴더에서 다시: {run}", 6)
     return data
 
 
@@ -146,8 +150,28 @@ def _pids(bundle: str) -> list[int]:
     return [int(x) for x in re.findall(r"\d+", out)]
 
 
-def _sandboxed(bundle: str) -> bool:
-    return (Path.home() / "Library" / "Containers" / bundle).exists()
+def _has_container(bundle: str) -> bool:
+    try:
+        (Path.home() / "Library" / "Containers" / bundle).stat()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # 확인할 수 없으면 안전한 쪽(있음)으로 본다
+
+
+def _app_sandboxed(app_path: Path) -> bool:
+    """서명의 entitlements에 App Sandbox가 켜져 있는지. 서명이 없거나 entitlements가 없으면 False."""
+    cp = dr.run_cmd(["codesign", "-d", "--entitlements", "-", "--xml", str(app_path)], timeout=30, check=False)
+    out = cp.stdout or ""
+    start = out.find("<?xml")
+    if cp.returncode != 0 or start < 0:
+        return False
+    try:
+        ent = plistlib.loads(out[start:].encode())
+    except Exception:
+        return True  # 읽을 수 없는 entitlements는 안전한 쪽으로
+    return isinstance(ent, dict) and ent.get("com.apple.security.app-sandbox") is True
 
 
 # ---------------------------------------------------------------- 창 도우미 (Swift)
@@ -157,14 +181,22 @@ def _helper() -> list[str]:
     src = HERE / "mac_window.swift"
     digest = hashlib.sha256(src.read_bytes()).hexdigest()[:12]
     binary = dr.state_root() / "bin" / f"mac_window-{digest}"
-    if not binary.exists():
-        binary.parent.mkdir(parents=True, exist_ok=True)
-        tmp = binary.with_suffix(".tmp")
+    if binary.exists():
+        return [str(binary)]
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    tmp = binary.with_name(f"{binary.name}.{os.getpid()}.tmp")  # 동시에 컴파일해도 겹치지 않게
+    try:
         cp = dr.run_cmd(["swiftc", "-O", "-o", str(tmp), str(src)], timeout=300, check=False)
-        if cp.returncode != 0 or not tmp.exists():
-            return ["swift", str(src)]
-        tmp.replace(binary)
-    return [str(binary)]
+        if cp.returncode == 0 and tmp.exists():
+            check = dr.run_cmd([str(tmp), "screen"], timeout=30, check=False)  # 실행되는지 확인한 뒤에만 캐시
+            if check.returncode == 0:
+                tmp.replace(binary)
+                return [str(binary)]
+    except (OSError, DRError):
+        pass
+    finally:
+        tmp.unlink(missing_ok=True)
+    return ["swift", str(src)]
 
 
 def _window(pid: int) -> tuple[int, int, int] | None:
@@ -188,7 +220,10 @@ def _wait_window(pid: int, timeout: float = 20) -> tuple[int, int, int]:
 
 def _check_capture_access() -> None:
     cp = dr.run_cmd(_helper() + ["capture-access"], timeout=60, check=False)
-    if cp.returncode != 0:
+    answer = cp.stdout.strip() if cp.returncode == 0 else ""
+    if answer not in ("granted", "denied"):
+        raise DRError(f"창 도우미 실행 실패(mac_window.swift capture-access): {(cp.stderr or cp.stdout).strip()[:200]}")
+    if answer == "denied":
         raise DRError("화면 기록 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음 — "
                       "이 명령을 실행하는 터미널 앱을 켜고 다시 실행)", 5)
 
@@ -199,15 +234,22 @@ def save(run: Path, bundle: str) -> dict:
     """앱이 실행 중이 아니어야 한다(사용자의 창·데이터를 건드리지 않게). 시스템 다크 모드와 앱 설정 도메인 전체를 저장한다."""
     if not BUNDLE_RE.fullmatch(bundle):
         raise DRError(f"bundle ID 형식이 아닙니다: {bundle}", 2)
-    if _sandboxed(bundle):
-        raise DRError(f"샌드박스 앱입니다(설정이 ~/Library/Containers/{bundle}에 있어 되돌릴 수 없음) — "
-                      "샌드박스를 끄고 bundle ID를 바꾼 검토용 빌드로 찍으세요", 2)
+    if _has_container(bundle):
+        raise DRError(f"이 bundle의 샌드박스 컨테이너가 있습니다(~/Library/Containers/{bundle}) — 설정이 컨테이너에 있어 되돌릴 수 없습니다. "
+                      "샌드박스를 끄고 bundle ID를 새로 정한 검토용 빌드로 찍으세요(예전에 샌드박스로 실행한 적이 있으면 컨테이너가 남아 있습니다)", 2)
+    if _state_path(run).exists():
+        raise DRError(f"이 실행 폴더에는 이미 macOS 상태가 있습니다 — 되돌리지 않았으면 restore, 다시 찍으려면 새 실행 폴더에서: {run}", 6)
     dr.gui_check()
-    if _state_path(run).exists() and not load(run).get("restored"):
-        raise DRError(f"이 실행 폴더에 되돌리지 않은 macOS 상태가 있습니다 — 먼저 restore: {run}", 6)
     if _pids(bundle):
         raise DRError(f"앱이 이미 실행 중입니다 — 종료한 뒤 다시 하세요(사용 중인 창·데이터를 건드리지 않음): {bundle}", 6)
-    dr.acquire_lock(LOCK_NAME, run)
+    # 잠금을 잡기 전에 "저장 중" 상태를 쓴다 — 다른 실행은 이 프로세스가 살아 있는 동안 잠금을 빼앗지 못한다
+    store(run, {"bundle": bundle, "saving": True, "saver_pid": os.getpid(), "restored": False})
+    try:
+        dr.acquire_lock(LOCK_NAME, run)
+    except BaseException:
+        _state_path(run).unlink(missing_ok=True)
+        raise
+    stored = False
     try:
         _check_capture_access()
         _domain(bundle)  # 읽히는지 먼저 본다 — 실패하면 아무것도 바꾸지 않고 멈춘다
@@ -221,10 +263,11 @@ def save(run: Path, bundle: str) -> dict:
             "domain_restored": False, "appearance_restored": False, "restored": False,
         }
         store(run, data)
-    except BaseException:
-        if not _state_path(run).exists():
-            dr.release_lock(LOCK_NAME, run)  # 상태 없이 잠금만 남지 않게
-        raise
+        stored = True
+    finally:
+        if not stored:  # 아무것도 바꾸지 않았다 — 상태와 잠금을 남기지 않는다
+            dr.release_lock(LOCK_NAME, run)
+            _state_path(run).unlink(missing_ok=True)
     return data
 
 
@@ -266,11 +309,16 @@ def launch(run: Path, app: str, mode: str) -> int:
     bundle = data["bundle"]
     if _bundle_of(app_path) != bundle:
         raise DRError(f"앱의 bundle ID가 save한 것과 다릅니다: {_bundle_of(app_path) or '(없음)'} ≠ {bundle}", 2)
+    if _app_sandboxed(app_path):
+        raise DRError(f"샌드박스 앱입니다(entitlements에 App Sandbox) — 설정이 컨테이너에 있어 라이트 모드를 넣거나 되돌릴 수 없습니다. "
+                      f"샌드박스를 끈 검토용 빌드로 찍으세요: {app_path.name}", 2)
     dr.gui_check()
     quit_app(run)
     data = load(run)
     others = _pids(bundle)
     if others:
+        if data.get("launching"):
+            raise DRError(f"앞서 띄운 앱이 늦게 떴습니다 — 직접 끈 뒤 다시: {bundle} (pid {others})", 6)
         raise DRError(f"이 실행이 띄우지 않은 같은 앱이 떠 있습니다 — 종료한 뒤 다시: {bundle} (pid {others})", 6)
     # 값을 바꾸기 전에 "바꿈"·"띄우는 중" 표시를 남긴다(중단돼도 restore가 되돌리고, 늦게 뜬 앱을 알아보게)
     data.update({"changed": True, "launching": True, "size": None})
