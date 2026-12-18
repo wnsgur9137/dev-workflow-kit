@@ -2,7 +2,8 @@
 """/workflow:design-review macOS 도우미 — 이 Mac에서 macOS 앱 창을 모드·창 크기별로 찍는다.
 
 표준 라이브러리만 쓴다. 실행 폴더·잠금·GUI 판정은 design_review.py를 함께 쓴다.
-창 찾기·화면 크기는 mac_window.swift, 요소 목록·누르기는 mac_ax.js(JXA), 창 크기는 System Events로 한다.
+창 찾기·화면 크기·화면 기록 권한 확인은 mac_window.swift(처음 한 번 컴파일해 둔다), 요소 목록·누르기는 mac_ax.js(JXA),
+창 크기는 System Events로 한다.
 
 화면 모드 (2026-12-18 실험 E1, macOS 27):
   - 실행 인자 `-AppleInterfaceStyle Dark`로는 앱만 다크가 되지 않는다(AppKit·SwiftUI 모두).
@@ -10,29 +11,34 @@
   - SwiftUI(WindowGroup)는 값이 붙은 실행 인자(`-Key value`)가 있으면 첫 창을 열지 않는다 → 실행 인자를 쓰지 않고
     앱 설정 도메인(`defaults write <bundle>`)에 넣었다가 끝날 때 원래대로 되돌린다.
   그래서 검토하는 동안 시스템을 다크로 두고(원래 값을 저장했다가 되돌림), 라이트는 앱 설정으로 찍는다.
+  시스템 화면 모드는 전역이라 macOS 검토는 이 Mac에서 한 번에 하나만 돈다(잠금 `mac-review`).
 앱 설정 도메인: 앱은 창 위치·크기(`NSWindow Frame …`)를 스스로 기억한다. 검토 중 바꾼 창 크기가 남지 않게, 시작할 때 도메인 전체를
-  `defaults export`로 실행 폴더에 두고 끝날 때 `defaults import`로 통째로 되돌린다(도메인이 없었으면 지운다). 첫 실행 전에는
-  기억된 창 위치를 지워 앱의 기본 크기로 연다. 샌드박스 앱은 설정이 컨테이너에 있어 이 방법이 맞지 않을 수 있다 → 검토용 빌드는
-  bundle ID를 바꾼다(ADR-012 Q10).
+  `defaults export`로 실행 폴더에 두고(없는 도메인도 빈 plist로) 끝날 때 지우고 `defaults import`로 통째로 되돌린다(import는 합치기라
+  먼저 지운다). 백업 파일이 없거나 읽히지 않으면 지우지 않는다. 그 앱이 떠 있으면(검토가 끄지 못했거나 사용자가 다시 띄움) 설정을
+  되돌리지 않고 실패로 알린다. 첫 실행 전에는 기억된 창 위치를 지워 앱의 기본 크기로 연다.
+  샌드박스 앱(`~/Library/Containers/<bundle>`가 있음)은 설정이 컨테이너에 있어 이 방법이 맞지 않으므로 거부한다 → 샌드박스를 끈
+  검토용 빌드(bundle ID도 바꿈)로 찍는다(ADR-013).
 창 크기 (실험 E2): System Events `set size of window 1`이 AppKit·SwiftUI 모두 된다. 최소 크기·화면 높이는 앱이 지킨다.
-촬영: `screencapture -x -o -l <창 ID>` — 그 창만, 그림자 없이. 화면 기록 권한이 없으면 실패한다.
+촬영: `screencapture -x -o -l <창 ID>` — 그 창만, 그림자 없이. 화면 기록 권한은 save에서 미리 확인한다.
 
 사용:
   mac_review.py save <실행 폴더> <bundle ID>
   mac_review.py launch <실행 폴더> <앱 경로> --mode=light|dark
   mac_review.py size <실행 폴더> <min|default|wide>
-  mac_review.py shot <실행 폴더> --screen=<ID> [--state=<상태>] [--size=<min|default|wide>]
+  mac_review.py shot <실행 폴더> --screen=<ID> [--state=<상태>]
   mac_review.py ax <실행 폴더> --screen=<ID> [--state=<상태>]
   mac_review.py press <실행 폴더> <이름>
   mac_review.py quit <실행 폴더>
   mac_review.py restore <실행 폴더>
 
-종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 5 손쉬운 사용·화면 기록 권한·GUI 없음·Mac 화면 잠김 · 6 앱이 이미 실행 중이거나 다른 실행이 쓰는 중
+종료 코드: 0 성공 · 1 실패 · 2 인자 오류(샌드박스 앱·bundle이 다른 앱 포함) · 5 손쉬운 사용·자동화·화면 기록 권한·GUI 없음·Mac 화면 잠김
+          · 6 앱이 이미 실행 중이거나 다른 macOS 검토가 도는 중
 """
 from __future__ import annotations
 
+import hashlib
 import json
-import os
+import plistlib
 import re
 import sys
 import time
@@ -45,11 +51,12 @@ from design_review import DRError  # noqa: E402
 
 STATE_FILE = "mac-state.json"
 DEFAULTS_BACKUP = "mac-defaults.plist"
+LOCK_NAME = "mac-review"  # 시스템 화면 모드가 전역이라 macOS 검토는 한 번에 하나
 SIZES = ("min", "default", "wide")
 MODES = ("light", "dark")
-# 검토하는 동안 앱 설정 도메인에 넣는 값. 끝날 때 원래 값(없었으면 지움)으로 되돌린다.
-APP_KEYS = ("NSRequiresAquaSystemAppearance", "ApplePersistenceIgnoreState")
-BUNDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]*$")
+LAUNCH_WAIT = 60  # 첫 실행·Gatekeeper 검사·디버그 빌드는 오래 걸린다
+BUNDLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-]*")
+_AUTOMATION_RE = re.compile(r"\(-1743\)|Not authorized to send Apple events|Apple 이벤트.*권한", re.I)
 
 
 # ---------------------------------------------------------------- 상태 파일
@@ -74,11 +81,19 @@ def store(run: Path, data: dict) -> None:
 def _live(run: Path) -> dict:
     data = load(run)
     if data.get("restored"):
-        raise DRError(f"이미 되돌린 실행입니다 — 다시 찍으려면 save부터: {run}", 6)
+        raise DRError(f"이미 되돌린 실행입니다 — 다시 찍으려면 새 실행 폴더에서 save부터: {run}", 6)
     return data
 
 
 # ---------------------------------------------------------------- 시스템·앱 설정
+
+def _classify(err: str, what: str) -> DRError:
+    if dr._PERMISSION_RE.search(err):
+        return DRError("손쉬운 사용 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용)", 5)
+    if _AUTOMATION_RE.search(err):
+        return DRError("System Events 자동화 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 자동화)", 5)
+    return DRError(f"{what}: {err[:300]}")
+
 
 def _osa(*lines: str, timeout: float = 30) -> str:
     cmd = ["osascript"]
@@ -86,10 +101,7 @@ def _osa(*lines: str, timeout: float = 30) -> str:
         cmd += ["-e", ln]
     cp = dr.run_cmd(cmd, timeout=timeout, check=False)
     if cp.returncode != 0:
-        err = cp.stderr.strip()
-        if dr._PERMISSION_RE.search(err):
-            raise DRError("손쉬운 사용 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용)", 5)
-        raise DRError(f"osascript 실패: {err[:300]}")
+        raise _classify(cp.stderr.strip(), "osascript 실패")
     return cp.stdout.strip()
 
 
@@ -101,11 +113,6 @@ def set_system_dark(on: bool) -> None:
     _osa(f'tell application "System Events" to tell appearance preferences to set dark mode to {"true" if on else "false"}')
 
 
-def _defaults_read(bundle: str, key: str) -> str | None:
-    cp = dr.run_cmd(["defaults", "read", bundle, key], timeout=10, check=False)
-    return cp.stdout.strip() if cp.returncode == 0 else None
-
-
 def _defaults_bool(bundle: str, key: str, value: bool | None) -> None:
     if value is None:
         dr.run_cmd(["defaults", "delete", bundle, key], timeout=10, check=False)
@@ -113,29 +120,23 @@ def _defaults_bool(bundle: str, key: str, value: bool | None) -> None:
         dr.run_cmd(["defaults", "write", bundle, key, "-bool", "YES" if value else "NO"], timeout=10)
 
 
-def _restore_key(bundle: str, key: str, orig: str | None) -> None:
-    """원래 값으로. 없었으면 지운다. 불리언(1/0)이 아니었던 값은 문자열로 되돌린다."""
-    if orig is None:
-        dr.run_cmd(["defaults", "delete", bundle, key], timeout=10, check=False)
-    elif orig in ("0", "1"):
-        _defaults_bool(bundle, key, orig == "1")
-    else:
-        dr.run_cmd(["defaults", "write", bundle, key, orig], timeout=10)
-
-
-def _domain(bundle: str) -> dict | None:
-    """앱 설정 도메인 전체. 없으면 None."""
+def _domain(bundle: str) -> dict:
+    """앱 설정 도메인 전체. 없는 도메인은 빈 dict(`defaults export`가 빈 plist를 낸다). 읽기 실패는 오류다 —
+    "없음"으로 보면 되돌릴 때 사용자의 설정을 백업 없이 지우게 된다."""
     cp = dr.run_cmd(["defaults", "export", bundle, "-"], timeout=10, check=False)
-    if cp.returncode != 0 or not cp.stdout.strip():
-        return None
+    if cp.returncode != 0:
+        raise DRError(f"앱 설정을 읽지 못했습니다: {bundle}: {cp.stderr.strip()[:200]}")
     try:
-        return dr.plistlib.loads(cp.stdout.encode()) or None  # 없는 도메인은 빈 plist로 나온다
+        data = plistlib.loads(cp.stdout.encode())
     except Exception as e:
         raise DRError(f"앱 설정을 읽지 못했습니다: {bundle}: {e}") from e
+    if not isinstance(data, dict):
+        raise DRError(f"앱 설정 형식이 다릅니다: {bundle}")
+    return data
 
 
 def _forget_window_frames(bundle: str) -> None:
-    for k in (_domain(bundle) or {}):
+    for k in _domain(bundle):
         if k.startswith("NSWindow Frame") or k.startswith("NSSplitView Subview Frames"):
             dr.run_cmd(["defaults", "delete", bundle, k], timeout=10, check=False)
 
@@ -145,44 +146,86 @@ def _pids(bundle: str) -> list[int]:
     return [int(x) for x in re.findall(r"\d+", out)]
 
 
-# ---------------------------------------------------------------- 명령
+def _sandboxed(bundle: str) -> bool:
+    return (Path.home() / "Library" / "Containers" / bundle).exists()
 
-def save(run: Path, bundle: str) -> dict:
-    """앱이 실행 중이 아니어야 한다(사용자의 창·데이터를 건드리지 않게). 시스템 다크 모드와 앱 설정 원래 값을 저장한다."""
-    if not BUNDLE_RE.match(bundle):
-        raise DRError(f"bundle ID 형식이 아닙니다: {bundle}", 2)
-    dr.gui_check()
-    if _state_path(run).exists() and not load(run).get("restored"):
-        raise DRError(f"이 실행 폴더에 되돌리지 않은 macOS 상태가 있습니다 — 먼저 restore: {run}", 6)
-    if _pids(bundle):
-        raise DRError(f"앱이 이미 실행 중입니다 — 종료한 뒤 다시 하세요(사용 중인 창·데이터를 건드리지 않음): {bundle}", 6)
-    dr.acquire_lock(f"mac-{bundle}", run)
-    backup = run / DEFAULTS_BACKUP
-    domain = _domain(bundle)
-    if domain is not None:
-        dr.run_cmd(["defaults", "export", bundle, str(backup)], timeout=10)
-    data = {
-        "had_domain": domain is not None,
-        "bundle": bundle,
-        "system_dark": system_dark(),
-        "app_keys": {k: _defaults_read(bundle, k) for k in APP_KEYS},
-        "changed": False, "pid": None, "app": None, "app_name": None, "mode": None,
-        "default_size": None, "restored": False,
-    }
-    store(run, data)
-    return data
+
+# ---------------------------------------------------------------- 창 도우미 (Swift)
+
+def _helper() -> list[str]:
+    """mac_window.swift를 처음 한 번 컴파일해 두고 쓴다(해석 실행은 호출마다 몇 초). 컴파일이 안 되면 해석 실행."""
+    src = HERE / "mac_window.swift"
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()[:12]
+    binary = dr.state_root() / "bin" / f"mac_window-{digest}"
+    if not binary.exists():
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        tmp = binary.with_suffix(".tmp")
+        cp = dr.run_cmd(["swiftc", "-O", "-o", str(tmp), str(src)], timeout=300, check=False)
+        if cp.returncode != 0 or not tmp.exists():
+            return ["swift", str(src)]
+        tmp.replace(binary)
+    return [str(binary)]
+
+
+def _window(pid: int) -> tuple[int, int, int] | None:
+    cp = dr.run_cmd(_helper() + ["window", str(pid)], timeout=60, check=False)
+    if cp.returncode == 0 and cp.stdout.strip():
+        wid, w, h = (int(x) for x in cp.stdout.split()[:3])
+        return wid, w, h
+    return None
 
 
 def _wait_window(pid: int, timeout: float = 20) -> tuple[int, int, int]:
     end = time.monotonic() + timeout
     while True:
-        cp = dr.run_cmd(["swift", str(HERE / "mac_window.swift"), "window", str(pid)], timeout=60, check=False)
-        if cp.returncode == 0 and cp.stdout.strip():
-            wid, w, h = (int(x) for x in cp.stdout.split()[:3])
-            return wid, w, h
+        found = _window(pid)
+        if found:
+            return found
         if time.monotonic() > end:
             raise DRError("앱 창이 뜨지 않았습니다(화면이 잠겼거나, 앱이 창 없이 시작함)")
         time.sleep(1)
+
+
+def _check_capture_access() -> None:
+    cp = dr.run_cmd(_helper() + ["capture-access"], timeout=60, check=False)
+    if cp.returncode != 0:
+        raise DRError("화면 기록 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음 — "
+                      "이 명령을 실행하는 터미널 앱을 켜고 다시 실행)", 5)
+
+
+# ---------------------------------------------------------------- 명령
+
+def save(run: Path, bundle: str) -> dict:
+    """앱이 실행 중이 아니어야 한다(사용자의 창·데이터를 건드리지 않게). 시스템 다크 모드와 앱 설정 도메인 전체를 저장한다."""
+    if not BUNDLE_RE.fullmatch(bundle):
+        raise DRError(f"bundle ID 형식이 아닙니다: {bundle}", 2)
+    if _sandboxed(bundle):
+        raise DRError(f"샌드박스 앱입니다(설정이 ~/Library/Containers/{bundle}에 있어 되돌릴 수 없음) — "
+                      "샌드박스를 끄고 bundle ID를 바꾼 검토용 빌드로 찍으세요", 2)
+    dr.gui_check()
+    if _state_path(run).exists() and not load(run).get("restored"):
+        raise DRError(f"이 실행 폴더에 되돌리지 않은 macOS 상태가 있습니다 — 먼저 restore: {run}", 6)
+    if _pids(bundle):
+        raise DRError(f"앱이 이미 실행 중입니다 — 종료한 뒤 다시 하세요(사용 중인 창·데이터를 건드리지 않음): {bundle}", 6)
+    dr.acquire_lock(LOCK_NAME, run)
+    try:
+        _check_capture_access()
+        _domain(bundle)  # 읽히는지 먼저 본다 — 실패하면 아무것도 바꾸지 않고 멈춘다
+        dr.run_cmd(["defaults", "export", bundle, str(run / DEFAULTS_BACKUP)], timeout=10)
+        plistlib.loads((run / DEFAULTS_BACKUP).read_bytes())  # 다시 읽어 백업이 온전한지 확인
+        data = {
+            "bundle": bundle,
+            "system_dark": system_dark(),
+            "changed": False, "launching": False, "pid": None, "app": None, "app_name": None, "mode": None,
+            "size": None, "default_size": None,
+            "domain_restored": False, "appearance_restored": False, "restored": False,
+        }
+        store(run, data)
+    except BaseException:
+        if not _state_path(run).exists():
+            dr.release_lock(LOCK_NAME, run)  # 상태 없이 잠금만 남지 않게
+        raise
+    return data
 
 
 def quit_app(run: Path) -> None:
@@ -198,8 +241,18 @@ def quit_app(run: Path) -> None:
             time.sleep(0.5)
         else:
             dr.run_cmd(["kill", "-KILL", str(pid)], timeout=10, check=False)
+            time.sleep(1)
+            if pid in _pids(data["bundle"]):
+                raise DRError(f"앱을 끄지 못했습니다(pid {pid})")
     data["pid"] = None
     store(run, data)
+
+
+def _bundle_of(app_path: Path) -> str:
+    try:
+        return plistlib.loads((app_path / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier", "")
+    except Exception:
+        return ""
 
 
 def launch(run: Path, app: str, mode: str) -> int:
@@ -210,15 +263,17 @@ def launch(run: Path, app: str, mode: str) -> int:
     if not (app_path / "Contents" / "Info.plist").exists():
         raise DRError(f"앱 번들이 아닙니다: {app}", 2)
     data = _live(run)
-    dr.gui_check()
     bundle = data["bundle"]
+    if _bundle_of(app_path) != bundle:
+        raise DRError(f"앱의 bundle ID가 save한 것과 다릅니다: {_bundle_of(app_path) or '(없음)'} ≠ {bundle}", 2)
+    dr.gui_check()
     quit_app(run)
     data = load(run)
     others = _pids(bundle)
     if others:
         raise DRError(f"이 실행이 띄우지 않은 같은 앱이 떠 있습니다 — 종료한 뒤 다시: {bundle} (pid {others})", 6)
-    # 값을 바꾸기 전에 "바꿈" 표시를 남긴다(중단돼도 restore가 되돌리게)
-    data["changed"] = True
+    # 값을 바꾸기 전에 "바꿈"·"띄우는 중" 표시를 남긴다(중단돼도 restore가 되돌리고, 늦게 뜬 앱을 알아보게)
+    data.update({"changed": True, "launching": True, "size": None})
     store(run, data)
     if not system_dark():
         set_system_dark(True)
@@ -227,16 +282,16 @@ def launch(run: Path, app: str, mode: str) -> int:
     if not data.get("default_size"):
         _forget_window_frames(bundle)  # 기억된 창 크기가 아니라 앱의 기본 크기로 연다
     dr.run_cmd(["open", "-n", str(app_path)], timeout=30)
-    end = time.monotonic() + 20
+    end = time.monotonic() + LAUNCH_WAIT
     while True:
         pids = _pids(bundle)
         if pids:
             break
         if time.monotonic() > end:
-            raise DRError(f"앱이 시작되지 않았습니다: {app_path.name}")
+            raise DRError(f"앱이 {LAUNCH_WAIT}초 안에 시작되지 않았습니다: {app_path.name} — 늦게 뜨면 직접 끄고 restore하세요")
         time.sleep(0.5)
     pid = max(pids)
-    data.update({"pid": pid, "app": str(app_path), "app_name": app_path.stem, "mode": mode})
+    data.update({"pid": pid, "launching": False, "app": str(app_path), "app_name": app_path.stem, "mode": mode})
     store(run, data)
     _, w, h = _wait_window(pid)
     if not data.get("default_size"):
@@ -261,9 +316,11 @@ def size(run: Path, which: str) -> tuple[int, int]:
     if which == "min":
         w, h = 1, 1  # 앱의 최소 크기로 맞춰진다
     elif which == "default":
+        if not data.get("default_size"):
+            raise DRError("앱의 기본 창 크기를 모릅니다 — 다시 launch", 2)
         w, h = data["default_size"]
     else:
-        cp = dr.run_cmd(["swift", str(HERE / "mac_window.swift"), "screen"], timeout=60)
+        cp = dr.run_cmd(_helper() + ["screen"], timeout=60)
         sw, sh = (int(x) for x in cp.stdout.split()[:2])
         w, h = int(sw * 0.9), int(sh * 0.9)
     _osa(f'tell application "System Events" to tell (first process whose unix id is {pid}) '
@@ -275,13 +332,13 @@ def size(run: Path, which: str) -> tuple[int, int]:
     return rw, rh
 
 
-def shot(run: Path, screen: str, state: str, size_name: str | None) -> dict:
+def shot(run: Path, screen: str, state: str) -> dict:
     data = _live(run)
     dr.gui_check()
     pid = _require_pid(data)
-    size_name = size_name or data.get("size") or "default"
+    size_name = data.get("size")
     if size_name not in SIZES:
-        raise DRError(f"모르는 창 크기: {size_name}", 2)
+        raise DRError("창 크기를 정하지 않았습니다 — launch 뒤에는 size부터", 2)
     wid, w, h = _wait_window(pid, timeout=5)
     folder = run / "shots" / dr.slug(data["app_name"]) / size_name
     folder.mkdir(parents=True, exist_ok=True)
@@ -299,17 +356,15 @@ def shot(run: Path, screen: str, state: str, size_name: str | None) -> dict:
     with open(run / "shots" / "index.jsonl", "a") as f:
         f.write(json.dumps(item, ensure_ascii=False) + "\n")
     if not item["ok"]:
-        raise DRError(f"창을 찍지 못했습니다 — 화면 기록 권한(시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음)을 확인하세요: {item['error']}", 5)
+        _check_capture_access()  # 권한이 사라졌으면 5
+        raise DRError(f"창을 찍지 못했습니다(창이 닫혔거나 가려짐): {item['error']}")
     return item
 
 
 def _jxa(pid: int, *args: str) -> str:
     cp = dr.run_cmd(["osascript", "-l", "JavaScript", str(HERE / "mac_ax.js"), str(pid), *args], timeout=60, check=False)
     if cp.returncode != 0:
-        err = cp.stderr.strip()
-        if dr._PERMISSION_RE.search(err):
-            raise DRError("손쉬운 사용 권한이 없습니다(시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용)", 5)
-        raise DRError(f"앱 창 조작 실패: {err[:300]}")
+        raise _classify(cp.stderr.strip(), "앱 창 조작 실패")
     return cp.stdout
 
 
@@ -331,8 +386,24 @@ def press(run: Path, name: str) -> str:
     return _jxa(pid, "press", name).strip()
 
 
+def _restore_domain(run: Path, data: dict) -> None:
+    bundle = data["bundle"]
+    backup = run / DEFAULTS_BACKUP
+    try:
+        saved = plistlib.loads(backup.read_bytes())
+    except Exception as e:
+        raise DRError(f"백업 파일이 없거나 읽히지 않아 지우지 않았습니다({backup}): {e}") from e
+    running = _pids(bundle)
+    if running:
+        raise DRError(f"앱이 떠 있어 설정을 되돌리지 않았습니다(pid {running}) — 앱을 끈 뒤 다시 restore")
+    # import는 합치기라 검토 중 생긴 키가 남는다 → 지우고 가져온다
+    dr.run_cmd(["defaults", "delete", bundle], timeout=10, check=False)
+    if saved:  # 원래 없던(빈) 도메인은 지운 채로 둔다
+        dr.run_cmd(["defaults", "import", bundle, str(backup)], timeout=10)
+
+
 def restore(run: Path) -> list[str]:
-    """앱 종료 → 앱 설정 원래 값 → 시스템 다크 모드 원래 값 → 잠금 풀기. 하나가 실패해도 나머지를 한다."""
+    """앱 종료 → 앱 설정 도메인 → 시스템 화면 모드 → 잠금 풀기. 끝난 단계는 다시 하지 않고, 하나가 실패해도 나머지를 한다."""
     data = load(run)
     if data.get("restored"):
         return []
@@ -343,28 +414,29 @@ def restore(run: Path) -> list[str]:
         failed.append(f"앱 종료: {e}")
     data = load(run)
     if data.get("changed"):
-        try:
-            backup = run / DEFAULTS_BACKUP
-            if data.get("had_domain") and backup.exists():
-                # import는 합치기라 검토 중 생긴 키가 남는다 → 지우고 가져온다
-                dr.run_cmd(["defaults", "delete", data["bundle"]], timeout=10, check=False)
-                dr.run_cmd(["defaults", "import", data["bundle"], str(backup)], timeout=10)
-            elif not data.get("had_domain"):
-                dr.run_cmd(["defaults", "delete", data["bundle"]], timeout=10, check=False)
-            else:  # 백업 파일이 없어졌으면 넣었던 키만이라도 되돌린다
-                for k, orig in data["app_keys"].items():
-                    _restore_key(data["bundle"], k, orig)
-        except DRError as e:
-            failed.append(f"앱 설정: {e}")
-        try:
-            if system_dark() != bool(data["system_dark"]):
-                set_system_dark(bool(data["system_dark"]))
-        except DRError as e:
-            failed.append(f"시스템 화면 모드: {e}")
+        if not data.get("domain_restored"):
+            try:
+                if data.get("launching"):
+                    late = _pids(data["bundle"])
+                    if late:
+                        raise DRError(f"검토가 띄운 것으로 보이는 앱이 떠 있습니다(pid {late}) — 직접 끈 뒤 다시 restore")
+                _restore_domain(run, data)
+                data["domain_restored"] = True
+                store(run, data)
+            except DRError as e:
+                failed.append(f"앱 설정: {e}")
+        if not data.get("appearance_restored"):
+            try:
+                if system_dark() != bool(data["system_dark"]):
+                    set_system_dark(bool(data["system_dark"]))
+                data["appearance_restored"] = True
+                store(run, data)
+            except DRError as e:
+                failed.append(f"시스템 화면 모드: {e}")
     if not failed:
         data["restored"] = True
         store(run, data)
-        dr.release_lock(f"mac-{data['bundle']}", run)
+        dr.release_lock(LOCK_NAME, run)
     return failed
 
 
@@ -386,7 +458,7 @@ def main(argv: list[str]) -> int:
             w, h = size(dr._run_path(pos[0]), pos[1])
             print(f"{w}×{h}")
         elif cmd == "shot" and len(pos) == 1 and opts.get("screen"):
-            it = shot(dr._run_path(pos[0]), opts["screen"], opts.get("state", "default"), opts.get("size"))
+            it = shot(dr._run_path(pos[0]), opts["screen"], opts.get("state", "default"))
             print(f"찍음 {it['file']} {it['width']}×{it['height']}")
         elif cmd == "ax" and len(pos) == 1 and opts.get("screen"):
             print(ax(dr._run_path(pos[0]), opts["screen"], opts.get("state", "default")))

@@ -27,7 +27,7 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill
 
 한국어로 응답한다. 단계마다 결과를 한 줄로 보고하며 진행한다.
 
-`S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`, `T`는 `${CLAUDE_PLUGIN_ROOT}/templates/design-review`다. 아래 `<RUN>`은 0단계 `S rundir`가 출력한 실행 폴더 경로다 — **명령 실행은 호출마다 셸 변수가 이어지지 않으므로** 출력된 경로를 기억해 두고 이후 명령에 그대로 적는다(`<UDID>`·`<화면>`도 같다). `S`의 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 세션 없음·Mac 화면 잠김 · 6 다른 실행이 기기를 쓰는 중. macOS 앱은 `M`(`python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/mac_review.py`)을 쓴다 — 종료 코드는 같고, 5에 화면 기록 권한이, 6에 "앱이 이미 실행 중"이 더해진다.
+`S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`, `T`는 `${CLAUDE_PLUGIN_ROOT}/templates/design-review`다. 아래 `<RUN>`은 0단계 `S rundir`가 출력한 실행 폴더 경로다 — **명령 실행은 호출마다 셸 변수가 이어지지 않으므로** 출력된 경로를 기억해 두고 이후 명령에 그대로 적는다(`<UDID>`·`<화면>`도 같다). `S`의 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 세션 없음·Mac 화면 잠김 · 6 다른 실행이 기기를 쓰는 중. macOS 앱은 `M`(`python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/mac_review.py`)을 쓴다 — 종료 코드는 같고, 2에 샌드박스 앱·bundle ID가 다른 앱이, 5에 자동화·화면 기록 권한이, 6에 "앱이 이미 실행 중"·"다른 macOS 검토가 도는 중"이 더해진다.
 
 ## 입력 인자
 
@@ -214,8 +214,8 @@ iOS 절차와 같은 단계를 밟되, 기기 대신 **이 Mac의 앱 창 하나
 - **0단계 차이**
   - 4 도구 점검: `xcrun simctl` 대신 `xcodebuild -version`. 기기 고르기(7)·기기 상태(9)·접이식(10)은 건너뛴다.
   - 5 앱 빌드 방법: macOS scheme을 정한다(MobileBuildMCP에 macOS 워크플로가 있으면 그것, 없으면 `xcodebuild -scheme <scheme> -configuration Debug -derivedDataPath <RUN>/build build`). `.app` 경로와 bundle ID(`defaults read <app>/Contents/Info CFBundleIdentifier`)를 얻는다.
-  - 6 데모 데이터: 앱 설정 도메인은 `M`이 저장했다 되돌리지만, 앱이 쓰는 **파일·데이터베이스·키체인·iCloud는 되돌리지 않는다.** 데모 모드가 없으면 bundle ID를 바꾼 검토용 빌드(예: `PRODUCT_BUNDLE_IDENTIFIER=<원래>.designreview`)로 찍자고 제안하고, 그래도 원래 앱으로 찍을지 묻는다. 샌드박스 앱은 설정이 컨테이너에 있어 `M`이 되돌리지 못할 수 있다 — 이때도 검토용 빌드를 권한다.
-  - 8 실행 폴더 다음에 `M save <RUN> <bundle ID>` — 시스템 화면 모드·앱 설정을 저장하고 잠금을 건다. 종료 코드 6이면 앱을 끄라고 알리거나(사용자의 창·데이터가 열려 있을 수 있어 직접 끄지 않는다) 다른 실행이 끝나길 기다린다. 5면 권한·GUI·화면 잠금 사유를 알린다.
+  - 6 데모 데이터: 앱 설정 도메인은 `M`이 저장했다 되돌리지만, 앱이 쓰는 **파일·데이터베이스·키체인·iCloud는 되돌리지 않는다.** 데모 모드가 없으면 bundle ID를 바꾼 검토용 빌드(예: `PRODUCT_BUNDLE_IDENTIFIER=<원래>.designreview`)로 찍자고 제안하고, 그래도 원래 앱으로 찍을지 묻는다. 샌드박스 앱(`~/Library/Containers/<bundle>`이 있음)은 설정이 컨테이너에 있어 `M save`가 거부한다(종료 코드 2) — 샌드박스를 끄고 bundle ID를 바꾼 검토용 빌드로 찍는다.
+  - 8 실행 폴더 다음에 `M save <RUN> <bundle ID>` — 화면 기록 권한을 확인하고, 시스템 화면 모드·앱 설정 도메인 전체를 저장하고 잠금을 건다. 시스템 화면 모드는 전역이라 **macOS 검토는 이 Mac에서 한 번에 하나**다. 종료 코드 6이면 앱을 끄라고 알리거나(사용자의 창·데이터가 열려 있을 수 있어 직접 끄지 않는다) 다른 검토가 끝나길 기다린다. 5면 권한·GUI·화면 잠금 사유를 알린다.
 - **1단계 차이:** 모드는 `light`·`dark`만 센다 — macOS에는 앱 전체의 큰 글자 설정이 없다(`ax`는 "macOS에서 찍지 않음"으로 계획 표에 남긴다). 표는 화면 × 상태 × 모드 × 창 크기. 이동 방법은 위에서부터 먼저 되는 것을 쓴다:
 
   | 방법 | 비고 |
@@ -226,12 +226,12 @@ iOS 절차와 같은 단계를 밟되, 기기 대신 **이 Mac의 앱 창 하나
   | 사람이 직접 이동 | |
 
 - **2단계 (대신)**
-  1. 모드마다 `M launch <RUN> <app 경로> --mode=<모드>` — 모드는 앱을 띄울 때 정해지므로 모드를 바꿀 때마다 다시 띄운다(앞 실행은 `M`이 끈다). 검토하는 동안 시스템은 다크로 두고, 라이트는 앱 설정(`NSRequiresAquaSystemAppearance`)으로 찍는다 — 실행 인자로는 바뀌지 않고 SwiftUI 앱이 첫 창을 열지 않는다(실험 E1).
+  1. 모드마다 `M launch <RUN> <app 경로> --mode=<모드>` — 모드는 앱을 띄울 때 정해지므로 모드를 바꿀 때마다 다시 띄운다(앞 실행은 `M`이 끈다). 앱의 bundle ID가 save한 것과 다르면 거부한다. 다시 띄운 앱은 기억한 창 크기로 뜨므로 **launch 뒤에는 `M size`부터** 한다(안 하면 `M shot`이 거부한다). 검토하는 동안 시스템은 다크로 두고, 라이트는 앱 설정(`NSRequiresAquaSystemAppearance`)으로 찍는다 — 실행 인자로는 바뀌지 않고 SwiftUI 앱이 첫 창을 열지 않는다(실험 E1).
   2. 창 크기마다 `M size <RUN> <크기>` → 항목마다 이동 → `M shot <RUN> --screen=<ID> --state=<상태>` (그 창만, 그림자 없이 찍힌다. 파일은 `shots/<앱>/<크기>/<화면>-<상태>.<모드>.png`). `min`은 앱이 정한 최소 크기로, `wide`는 앱이 허락하는 만큼만 커진다 — 실제 크기는 출력과 `index.jsonl`에 남는다.
   3. 접근성 요소 목록: 기본 크기·라이트에서 `M ax <RUN> --screen=<ID> --state=<상태>` → `<RUN>/ax/<앱>/<화면>-<상태>.json`.
   4. 실패하면 한 번 다시 찍고, 그래도 실패면 `notes.md`에 적는다. 종료 코드 5(화면 기록 권한)면 멈추고 권한을 켜는 방법을 알린다.
   5. 비교 이미지는 화면·상태마다 창 크기·모드를 한 장에 붙인다(라벨 예: `wide·dark`).
-  6. **되돌리기:** `M restore <RUN>` — 앱을 끄고, 앱 설정 도메인 전체(검토 중 앱이 기억한 창 크기 포함)와 시스템 화면 모드를 원래대로 돌린다.
+  6. **되돌리기:** `M restore <RUN>` — 앱을 끄고, 앱 설정 도메인 전체(검토 중 앱이 기억한 창 크기 포함)와 시스템 화면 모드를 원래대로 돌린다. 같은 앱이 떠 있으면(끄지 못했거나, 늦게 떴거나, 사용자가 다시 띄움) 앱 설정은 되돌리지 않고 실패로 알린다 — 사용자에게 앱을 끄게 하고 다시 부른다. 끝난 단계는 다시 하지 않는다.
 
 ## 중단될 때
 
