@@ -126,13 +126,21 @@ function groupsAt(buttons, up) {
 // 목표가 막대 묶음에 없으면 한 단계만 넓힌다(Rotate Right가 이웃 그룹에 있는 레이아웃·버튼마다 그룹으로 감싼 레이아웃).
 // 3단계까지 넓히면 막대 밖 먼 곳의 같은 이름 버튼을 고를 수 있어 넓히지 않는다.
 const MAX_UP = 2;
+// 넓혀서 찾은 버튼은 그 버튼의 가장 가까운 묶음(같은 부모의 버튼들)이 모두 Device Hub 막대 버튼일 때만 받는다 —
+// 막대와 같은 부모 아래에는 기기 화면(검토 대상 앱)의 접근성 트리도 있어, 앱 안의 같은 이름 버튼을 누르지 않게 한다.
+const BAR_NAMES = ['Home', 'Screenshot', 'Record Screen', 'Rotate Right', 'Closed', 'Partially Open', 'Open'];
+
+function inBarLikeGroup(buttons, b) {
+  const key = b.path.slice(0, b.path.length - 1).join('/');
+  return buttons.filter(x => x.path.slice(0, x.path.length - 1).join('/') === key).every(x => BAR_NAMES.indexOf(x.help) >= 0);
+}
 
 function pickIndex(buttons, help) {
   for (let up = 1; up <= MAX_UP; up++) {
     const bars = groupsAt(buttons, up);
     if (!bars.length) continue;
     if (bars.length !== 1) throw new Error('자세 막대를 하나로 정하지 못했습니다 (' + bars.length + '개, 묶음 ' + up + '단계)');
-    const inBar = bars[0].filter(b => b.help === help);
+    const inBar = bars[0].filter(b => b.help === help && (up === 1 || inBarLikeGroup(buttons, b)));
     if (inBar.length > 1) throw new Error('자세 버튼을 하나로 정하지 못했습니다: ' + help + ' (' + inBar.length + '개, 묶음 ' + up + '단계)');
     if (inBar.length === 1) return buttons.indexOf(inBar[0]);
   }
@@ -158,7 +166,7 @@ function barHelps(buttons) {
   bar.forEach(b => add(b.help));
   if (up < MAX_UP) {
     const wider = groupsAt(buttons, up + 1);
-    if (wider.length === 1) wider[0].forEach(b => { if (ALLOWED.indexOf(b.help) >= 0) add(b.help); });
+    if (wider.length === 1) wider[0].forEach(b => { if (ALLOWED.indexOf(b.help) >= 0 && inBarLikeGroup(buttons, b)) add(b.help); });
   }
   return names;
 }

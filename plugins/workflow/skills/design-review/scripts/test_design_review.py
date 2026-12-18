@@ -666,6 +666,11 @@ class DuoTest(Base):
         self.assertEqual(dr.duo_set(self.run_dir, DUO, "open"), "primary-1")
         self.assertNotIn("Rotate Right", self.presses())
 
+    def test_undetermined_bar_fails_buttons_check(self):
+        # 막대를 정하지 못한 진단 목록은 사전 점검을 통과시키지 않는다 (PR #70 S10)
+        self.sim.buttons = ["(막대 미확정)"] + list(dr.DUO_BUTTONS)
+        self.assertEqual(dr.main(["duo", "buttons", DUO]), 1)
+
     def test_closed_outer_landscape_refused(self):
         # 닫힘 뒤 바깥 화면이 가로면 찍지 않고 멈춘다 (2026-12-18 실측: 검은 가로 사진)
         dr.state_save(self.run_dir, [DUO]); dr.state_prepare(self.run_dir)
@@ -930,6 +935,15 @@ class DuoPostureJXATest(unittest.TestCase):
         btns = [x for x in self.real() if x["help"] != "Rotate Right"] + [self.b([0, 0, 0, 2, 1, 4], "Rotate Right")]
         cp = self.jxa("pick", "Rotate Right", btns)
         self.assertNotEqual(cp.returncode, 0, cp.stdout)
+
+    def test_screen_sibling_target_refused(self):
+        # 막대에서 Rotate Right가 숨었을 때, 같은 부모 아래 기기 화면(앱) 트리의 같은 이름 버튼을 누르지 않는다 (PR #70 S11)
+        btns = [x for x in self.real() if x["help"] != "Rotate Right"] + \
+               [self.b([0, 0, 0, 0, 2, 4], "Rotate Right"), self.b([0, 0, 0, 0, 2, 5], "Like")]
+        cp = self.jxa("pick", "Rotate Right", btns)
+        self.assertNotEqual(cp.returncode, 0, cp.stdout)
+        cp = self.jxa("bar", "-", btns)
+        self.assertNotIn("Rotate Right", cp.stdout.split("\n"))
 
     def test_bar_list_undetermined_still_lists(self):
         # 막대를 정하지 못해도 진단용으로 이름을 보여 준다 (PR #70 N7)

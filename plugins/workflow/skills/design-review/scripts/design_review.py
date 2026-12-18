@@ -625,10 +625,14 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
 
 # ---------------------------------------------------------------- Duo 자세
 
-NO_CONSOLE: dict = {"no_console": True}  # 표지(같은 객체인지 is로 본다): ioreg는 읽었지만 화면 앞 세션이 없음(로그인 창·사용자 전환 중)
+class _NoConsole:
+    """표지: ioreg는 읽었지만 화면 앞 세션이 없음(로그인 창·사용자 전환 중)."""
 
 
-def _console_session() -> dict | None:
+NO_CONSOLE = _NoConsole()
+
+
+def _console_session() -> dict | _NoConsole | None:
     """화면 앞(콘솔) 세션 정보. ioreg의 IOConsoleUsers에서 콘솔에 있는 항목을 고른다.
     읽지 못하면 None, 읽었지만 화면 앞 세션이 없으면 NO_CONSOLE."""
     cp = run_cmd(["ioreg", "-n", "Root", "-d1", "-a"], timeout=10, check=False)
@@ -740,19 +744,24 @@ def _screen_size(run: Path, udid: str, display: str) -> tuple[int, int]:
         tmp.unlink(missing_ok=True)
 
 
-def _inner_orientation(run: Path, udid: str) -> int:
-    """펼친 상태의 안쪽 화면이 가로면 0, 세로면 1. 버튼을 눌렀다는 사실 대신 찍은 이미지로 판정한다.
-    좌·우(또는 위·아래) 어느 쪽으로 돌았는지는 크기로 알 수 없다. 돌아가는 도중에 찍으면 틀리게 읽을 수 있어
-    1초 간격으로 두 번 같게 읽힐 때만 믿는다(2026-12-18 실측에서 닫힘 사진이 검은 가로 화면으로 찍힌 일이 있음)."""
+def _stable_orientation(run: Path, udid: str, display: str) -> int:
+    """화면이 가로면 0, 세로면 1. 돌아가는 도중에 찍으면 틀리게 읽을 수 있어 1초 간격으로 두 번 같게 읽힐 때만 믿는다
+    (2026-12-18 실측에서 닫힘 사진이 검은 가로 화면으로 찍힌 일이 있음). 크기만 보고 밝기는 보지 않는다."""
     last = None
-    for _ in range(5):
-        w, h = _screen_size(run, udid, "primary-1")
+    for i in range(5):
+        w, h = _screen_size(run, udid, display)
         o = 0 if w > h else 1
         if o == last:
             return o
         last = o
-        time.sleep(1)
-    raise DRError("안쪽 화면 방향이 안정되지 않습니다")
+        if i < 4:
+            time.sleep(1)
+    raise DRError(f"{display} 화면 방향이 안정되지 않습니다")
+
+
+def _inner_orientation(run: Path, udid: str) -> int:
+    """펼친 상태의 안쪽 화면 방향. 좌·우(또는 위·아래) 어느 쪽으로 돌았는지는 크기로 알 수 없다."""
+    return _stable_orientation(run, udid, "primary-1")
 
 
 def _rotate_to(run: Path, udid: str, name: str, want: int) -> None:
@@ -776,9 +785,8 @@ def duo_set(run: Path, udid: str, posture: str) -> str:
         if posture == "closed":
             _rotate_to(run, udid, name, 0)
             _press(name, "Closed")
-            w, h = _screen_size(run, udid, "primary")
-            if w > h:  # 닫힘은 세로로 찍는다 — 가로면 자세가 예상과 달라 그대로 찍지 않는다
-                raise DRError(f"닫힘 뒤 바깥 화면이 가로입니다({w}×{h}) — 자세를 확인하고 다시 하세요")
+            if _stable_orientation(run, udid, "primary") == 0:  # 닫힘은 세로로 찍는다 — 가로면 자세가 예상과 다르다
+                raise DRError("닫힘 뒤 바깥 화면이 가로입니다 — 자세를 확인하고 다시 하세요")
             return "primary"
         _rotate_to(run, udid, name, 1 if posture.startswith("rot") else 0)
         if posture.endswith("half"):
@@ -942,6 +950,9 @@ def main(argv: list[str]) -> int:
                 btns = duo_buttons(pos[1])
                 for b in btns:
                     print(b)
+                if btns and btns[0] == "(막대 미확정)":  # 진단용 목록 — 누를 수 없으니 통과시키지 않는다
+                    print("자세 막대를 하나로 정하지 못했습니다", file=sys.stderr)
+                    return 1
                 missing = [b for b in DUO_BUTTONS if b not in btns]
                 if missing:
                     print(f"없는 버튼: {', '.join(missing)}", file=sys.stderr)
