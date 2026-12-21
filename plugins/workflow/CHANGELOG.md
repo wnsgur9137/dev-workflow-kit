@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-21
+
+### 추가
+- `design-review`: iPhone Duo 자세를 [hinge](https://github.com/artemnovichkov/hinge)(0.3.0 이상)가 있으면 그것으로 바꿉니다. Device Hub가 보내는 HID 이벤트를 시뮬레이터 안에서 직접 보내므로 GUI 세션·손쉬운 사용 권한·Device Hub 창이 필요 없고, 기기를 UDID로 정해 이름이 같은 Duo도 찍을 수 있으며, 접이식 기기마다 따로(동시에) 자세를 바꿉니다. 바꾼 뒤 UI가 뜬 화면(`hinge posture`)과 이미지 방향으로 결과를 확인하고, 경첩은 0.5초에 걸쳐 옮깁니다(iOS 27.1 런타임의 화면 전환 멈춤 회피). hinge가 없으면 지금처럼 Device Hub 버튼을 누릅니다 — skill은 hinge를 설치하지 않습니다. `DR_DUO_BACKEND=auto|hinge|devicehub`로 방식을 고정할 수 있습니다. 점검 명령 `duo check <UDID>`가 어느 방식인지 알려 줍니다. 설계: ADR-014.
+
 ## [3.7.0] - 2026-12-18
 
 ### 추가
@@ -161,7 +166,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.7.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.0...HEAD
+[3.8.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.0
 [3.7.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.7.0
 [3.6.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.6.1
 [3.6.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.6.0

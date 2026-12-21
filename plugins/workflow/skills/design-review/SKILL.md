@@ -27,7 +27,7 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Task, Skill
 
 한국어로 응답한다. 단계마다 결과를 한 줄로 보고하며 진행한다.
 
-`S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`, `T`는 `${CLAUDE_PLUGIN_ROOT}/templates/design-review`다. 아래 `<RUN>`은 0단계 `S rundir`가 출력한 실행 폴더 경로다 — **명령 실행은 호출마다 셸 변수가 이어지지 않으므로** 출력된 경로를 기억해 두고 이후 명령에 그대로 적는다(`<UDID>`·`<화면>`도 같다). `S`의 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 세션 없음·Mac 화면 잠김 · 6 다른 실행이 기기를 쓰는 중. macOS 앱은 `M`(`python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/mac_review.py`)을 쓴다 — 종료 코드는 같고, 2에 샌드박스 앱·bundle ID가 다른 앱이, 5에 자동화·화면 기록 권한이, 6에 "앱이 이미 실행 중"·"다른 macOS 검토가 도는 중"이 더해진다.
+`S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`, `T`는 `${CLAUDE_PLUGIN_ROOT}/templates/design-review`다. 아래 `<RUN>`은 0단계 `S rundir`가 출력한 실행 폴더 경로다 — **명령 실행은 호출마다 셸 변수가 이어지지 않으므로** 출력된 경로를 기억해 두고 이후 명령에 그대로 적는다(`<UDID>`·`<화면>`도 같다). `S`의 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 세션 없음·Mac 화면 잠김(또는 `DR_DUO_BACKEND=hinge`인데 hinge 없음) · 6 다른 실행이 기기를 쓰는 중. macOS 앱은 `M`(`python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/mac_review.py`)을 쓴다 — 종료 코드는 같고, 2에 샌드박스 앱·bundle ID가 다른 앱이, 5에 자동화·화면 기록 권한이, 6에 "앱이 이미 실행 중"·"다른 macOS 검토가 도는 중"이 더해진다.
 
 ## 입력 인자
 
@@ -94,7 +94,8 @@ Example: /workflow:design-review
 - **기기와 데스크톱을 되돌린다.** 시작할 때 `S state save`로 원래 값을 저장하고, 끝날 때와 중단될 때 모두 `S state restore`를 부른다(실패해도 다음 단계 대신 되돌리기부터). 기기 초기화(`erase`), 기기 만들기, 런타임·도구 설치, 권한 켜기는 **하지 않는다** — 필요하면 멈추고 방법만 안내한다.
 - **원래 꺼져 있던 기기만 끝날 때 끈다.** 앱을 설치한 기기에서 앱을 지우지 않는다(원래 있던 앱일 수 있다).
 - **진단 중에는 저장소를 바꾸지 않는다.** 저장소에 쓰는 것은 5단계 요약 문서와, 사용자가 저장하기로 한 경우의 기기 묶음 설정(`.claude/design-review.json`)뿐이고, 6단계 뒤 PR로 올린다.
-- **Device Hub는 정한 버튼 넷만 누른다**(`Closed`·`Partially Open`·`Open`·`Rotate Right`). 누르기 전에 창 제목이 고른 기기인지 확인한다(`duo_posture.js`가 한다). 손쉬운 사용 권한은 접이식 기기의 자세를 둘 이상 찍을 때만 쓴다.
+- **접이식 기기 자세는 hinge가 있으면 hinge로 바꾼다**([hinge](https://github.com/artemnovichkov/hinge) 0.3.0 이상이 PATH에 있을 때 — Device Hub가 보내는 HID 이벤트를 시뮬레이터 안에서 보내므로 GUI 세션·손쉬운 사용 권한·Device Hub 창이 필요 없다, ADR-014). hinge를 설치하지 않는다 — 없으면 Device Hub 방식으로 하고 설치 방법(`brew install artemnovichkov/tap/hinge`)만 알린다. `DR_DUO_BACKEND=hinge|devicehub`로 고정할 수 있다.
+- **Device Hub 방식은 정한 버튼 넷만 누른다**(`Closed`·`Partially Open`·`Open`·`Rotate Right`). 누르기 전에 창 제목이 고른 기기인지 확인한다(`duo_posture.js`가 한다). 손쉬운 사용 권한은 접이식 기기의 자세를 둘 이상 찍을 때만 쓴다.
 - 실제 개인 데이터가 찍히지 않게 **데모 데이터로 실행하는지** 0단계에서 확인한다.
 - **macOS 앱은 사용자가 쓰는 앱을 건드리지 않는다.** 검토할 앱이 이미 실행 중이면 시작하지 않는다(`M save` 종료 코드 6). 끝날 때·중단될 때 `M restore`로 앱을 끄고 앱 설정 도메인과 시스템 화면 모드를 원래대로 돌린다. 앱 화면 안에서는 `plan.md`에 적은 이름의 요소만 누른다(`M press`) — 지우기·보내기·결제처럼 되돌리기 어려운 동작은 이동 경로에 넣지 않는다.
 
@@ -113,7 +114,9 @@ Example: /workflow:design-review
    - 앱의 최소 지원 iOS(`IPHONEOS_DEPLOYMENT_TARGET`)보다 낮은 런타임의 기기가 있으면 알리고 뺀다.
 8. **실행 폴더:** `S rundir <owner>/<repo>` → 출력된 경로가 `<RUN>`이다 — 30일이 지난 실행 폴더는 이때 지운다(`DR_RETENTION_DAYS`로 바꿈, 0이면 지우지 않음).
 9. **기기 상태 저장·준비:** `S state save <RUN> <UDID...>` → `S state prepare <RUN>`(꺼진 기기 켜기, 상태 막대 9:41·배터리 100%, 라이트·기본 글자). 종료 코드 6이면 다른 실행이 그 기기를 쓰는 중이니 알리고 그 기기를 뺄지 묻는다.
-10. **접이식 기기의 자세를 둘 이상 찍을 때만** 권한을 점검한다(9에서 기기를 켠 뒤): `S duo buttons <UDID>`(Device Hub가 열려 있어야 한다). 이름이 같은 접이식 기기가 둘 이상이면 Device Hub에서 구별할 수 없어 종료 코드 3으로 거부한다 — 하나의 이름을 바꾸라고 안내한다.
+10. **접이식 기기의 자세를 둘 이상 찍을 때만** 자세를 바꿀 준비를 점검한다(9에서 기기를 켠 뒤): `S duo check <UDID>`. 첫 줄이 어느 방식인지 알려 준다.
+   - `backend: hinge <버전>`: 종료 코드 0이면 통과(권한·Device Hub 필요 없음). 실패하면 사유를 보여 주고 아래 셋 중 하나를 고르게 하되, ①은 "hinge 문제를 고치거나 `DR_DUO_BACKEND=devicehub`로 Device Hub 방식으로"다.
+   - `backend: devicehub`: hinge가 없거나 0.3.0보다 낮다. "hinge를 설치하면 권한 없이 더 빠르게 찍을 수 있음"을 한 줄로 알리고 아래대로 한다. Device Hub가 열려 있어야 한다. 이름이 같은 접이식 기기가 둘 이상이면 Device Hub에서 구별할 수 없어 종료 코드 3으로 거부한다 — 하나의 이름을 바꾸라고 안내한다.
    - 종료 코드 0: 버튼 목록에 넷이 모두 있으면 통과. 목록에 넷 말고 자세로 보이는 버튼(예: Tent)이 있으면 "새 자세 버튼이 보임 — 이번에는 찍지 않음"으로 보고서에 남긴다.
    - 종료 코드 1에는 버튼이 빠졌거나 자세 막대를 하나로 정하지 못한 경우(목록 첫 줄 `(막대 미확정)`)가 들어간다.
    - 종료 코드 5·3·1: 사유를 보여 주고 셋 중 하나를 고르게 한다 — ① 권한을 켜거나, Mac 화면 잠금을 풀거나, GUI 세션에서 다시 확인 ② 접이식 기기를 빼고 진행 ③ 접이식 기기는 지금 자세로만 찍기(`S shot`에 `--posture=current`, 화면은 바깥 `primary`·안쪽 `primary-1` 중 어느 쪽이 켜져 있는지 사용자에게 묻는다).
@@ -145,7 +148,7 @@ Example: /workflow:design-review
    4. 접근성 요소 목록: UI 자동화가 있으면 `ax` 모드가 아닌 기본 모드에서 `mobilebuildmcp ui-automation snapshot-ui --simulator-id <UDID> --output json`을 `<RUN>/ax/<기기>/<화면ID>-<상태>.json`에 저장한다(`<기기>`는 shots와 같은 폴더 이름 — `device-state.json`의 `dir`).
    5. 눈에 띄는 것은 `<RUN>/notes.md`에 짧게 적는다(진단 에이전트가 읽는다).
 4. **접이식 기기:** 자세 하나로 바꾸고 → 모든 화면을 찍고 → 다음 자세(바꾸는 횟수를 줄인다). 그동안 일반 기기는 계속 찍어도 된다.
-   1. `S duo set <RUN> <UDID> <자세>` — 자세를 바꾸고, 찍을 화면 이름(아래 `<화면>`)(`primary` 바깥 · `primary-1` 안쪽)을 돌려준다. 방향은 찍은 이미지의 가로·세로로 확인한다(버튼을 눌렀다는 사실을 믿지 않는다). Device Hub 창은 하나라 전역 잠금을 건다.
+   1. `S duo set <RUN> <UDID> <자세>` — 자세를 바꾸고, 찍을 화면 이름(아래 `<화면>`)(`primary` 바깥 · `primary-1` 안쪽)을 돌려준다. 방향은 찍은 이미지의 가로·세로로 확인한다(명령을 보냈다는 사실을 믿지 않는다). hinge 방식은 UI가 뜬 화면도 확인하고 기기마다 따로 바꾸므로 접이식 기기 여러 대를 동시에 다뤄도 된다. Device Hub 방식은 창이 하나라 전역 잠금을 건다.
    2. 항목마다 이동 → `S shot <RUN> --screen=<ID> --state=<상태> --modes=<모드> --devices=<UDID> --posture=<자세> --display=<화면>`.
    3. 다 찍으면 `S duo restore <RUN> <UDID>`(펼침 + 안쪽 가로). 처음 자세는 알 수 없으므로 이 자세로 돌렸다고 알린다.
    - 반쯤 접힘과 펼침은 이미지 크기가 같아 사진으로 구별되지 않는다. 또 크기로는 가로·세로만 알 수 있고 왼쪽·오른쪽(위·아래)으로 돌았는지는 알 수 없다. 버튼 결과를 믿고 진행하되 진단 지시서에 두 사실을 적는다.
