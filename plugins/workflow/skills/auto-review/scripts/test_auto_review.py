@@ -209,6 +209,15 @@ class InitialReviewTest(BaseCase):
         self.assertEqual(len(h.calls), 1)
         self.assertFalse(h.state["repos"][REPO]["prs"].get("2", {}).get("reviewed", False))
 
+    def test_no_daily_limit_by_default(self):
+        self.assertIsNone(ar.DEFAULT_CONFIG["limits"]["daily_reviews"])
+        h = self.harness()
+        h.gh.prs = [pr(n) for n in range(1, 16)]
+        h.run()  # 처음 봄
+        h.clock.advance(10)
+        h.run()
+        self.assertEqual(len(h.calls), 15)
+
     def test_since_sets_baseline_for_new_repo(self):
         h = Harness(self.tmp)
         h.gh.prs = [pr(created=T0 - dt.timedelta(hours=2))]
@@ -502,6 +511,29 @@ class CliTest(BaseCase):
     def test_init_rejects_bad_repo(self):
         with redirect_stdout(io.StringIO()), redirect_stdout(io.StringIO()):
             self.assertEqual(ar.main(["init", "not a repo"]), 2)
+
+    def test_daily_limit_config_values(self):
+        path = self.tmp / "config.json"
+        for value in (None, 0, 3):
+            ar.write_json_atomic(path, {"limits": {"daily_reviews": value}})
+            self.assertEqual(ar.load_config(path)["limits"]["daily_reviews"], value)
+        for value in ("10", -1, True, 1.5):
+            ar.write_json_atomic(path, {"limits": {"daily_reviews": value}})
+            with self.assertRaises(ValueError):
+                ar.load_config(path)
+
+    def test_init_and_status_show_daily_limit(self):
+        for value, init_text, status_text in ((None, "하루 상한: 없음", "리뷰 0회 (하루 상한 없음)"),
+                                              (10, "하루 상한: 10회", "리뷰 0/10회")):
+            ar.write_json_atomic(self.tmp / "config.json", {"limits": {"daily_reviews": value}})
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(ar.main(["init", "octo/app"]), 0)
+                self.assertEqual(ar.main(["status"]), 0)
+            self.assertIn(init_text, out.getvalue())
+            self.assertIn(status_text, out.getvalue())
+            kept = json.loads((self.tmp / "config.json").read_text())["limits"]["daily_reviews"]
+            self.assertEqual(kept, value, "init은 적어 둔 상한을 바꾸지 않음")
 
     def test_run_without_config(self):
         self.assertEqual(ar.main(["run"]), 2)

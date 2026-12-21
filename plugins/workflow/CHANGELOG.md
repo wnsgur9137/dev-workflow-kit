@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+## [3.9.0] - 2026-12-22
+
+### 변경
+- `auto-review`: **하루 리뷰 상한을 기본으로 없앴습니다.** `limits.daily_reviews`의 기본값이 `10`에서 `null`(상한 없음)로 바뀌었고, 숫자를 적으면 예전처럼 제한합니다(`0`이면 리뷰하지 않음). 3.8.0 이하에서 `init`한 설정 파일에는 `10`이 적혀 있어 그대로 적용됩니다 — 없애려면 업데이트 뒤 **`init`을 다시 실행해 스크립트 사본을 새 버전으로 바꾼 다음** `~/.claude/auto-review/config.json`에서 `null`로 바꾸세요(3.8.0 이하 스크립트는 `null`이면 오류로 멈춥니다). `init`과 `status`가 지금 상한을 보여 줍니다. 같은 PR 재요청 대기(`per_pr_cooldown_min`)는 그대로입니다.
+
 ## [3.8.0] - 2026-12-21
 
 ### 추가
@@ -166,7 +171,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.9.0...HEAD
+[3.9.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.9.0
 [3.8.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.0
 [3.7.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.7.0
 [3.6.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.6.1

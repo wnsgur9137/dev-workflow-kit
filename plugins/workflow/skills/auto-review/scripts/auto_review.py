@@ -52,7 +52,8 @@ DEFAULT_CONFIG: dict = {
         "allowed_users": [],
         "allow_association": ["OWNER", "MEMBER", "COLLABORATOR"],
     },
-    "limits": {"daily_reviews": 10, "per_pr_cooldown_min": 10},
+    "limits": {"daily_reviews": None,  # None(null)이면 하루 상한 없음, 0이면 리뷰하지 않음
+                "per_pr_cooldown_min": 10},
     "review": {
         "codex": False,
         "suggest": True,
@@ -109,6 +110,9 @@ def load_config(path: Path) -> dict:
     bad = [r for r in cfg["repos"] if not REPO_RE.match(r)]
     if bad:
         raise ValueError(f"repos 형식이 owner/repo가 아닙니다: {bad}")
+    limit = cfg["limits"]["daily_reviews"]
+    if limit is not None and (type(limit) is not int or limit < 0):
+        raise ValueError(f"limits.daily_reviews는 null(상한 없음)이나 0 이상의 정수여야 합니다: {limit!r}")
     return cfg
 
 
@@ -425,11 +429,12 @@ class AutoReview:
         repo, n = job["repo"], job["number"]
         tag = f"[{repo}#{n}] {'코멘트 요청' if job['kind'] == 'comment' else '첫 리뷰'}"
         d = self.daily()
-        if d["count"] >= self.cfg["limits"]["daily_reviews"]:
+        limit = self.cfg["limits"]["daily_reviews"]
+        if limit is not None and d["count"] >= limit:
             if job["kind"] == "comment":
                 self.log(f"{tag}: 하루 한도 초과 — 거절")
                 self.finish_comments(job, ok=False,
-                                     reason=f"오늘 리뷰 한도({self.cfg['limits']['daily_reviews']}회)를 넘었습니다. 내일 다시 요청하세요.")
+                                     reason=f"오늘 리뷰 한도({limit}회)를 넘었습니다. 내일 다시 요청하세요.")
             else:
                 self.log(f"{tag}: 하루 한도 초과 — 내일로 미룸")
             return
@@ -643,6 +648,11 @@ def plist_text(python: str, script: Path, h: Path, interval: int, path_env: str)
 """
 
 
+def limit_text(cfg: dict) -> str:
+    limit = cfg["limits"]["daily_reviews"]
+    return "회 (하루 상한 없음)" if limit is None else f"/{limit}회"
+
+
 def cmd_init(args) -> int:
     h = home()
     (h / "bin").mkdir(parents=True, exist_ok=True)
@@ -668,6 +678,8 @@ def cmd_init(args) -> int:
     plist = h / f"{LABEL}.plist"
     plist.write_text(plist_text(sys.executable, script, h, interval, path_env), encoding="utf-8")
     print(f"설정   : {cfg_path} ({'새로 만듦' if created else '갱신'}) — 대상 저장소 {len(cfg['repos'])}개")
+    limit = merge(DEFAULT_CONFIG, cfg)["limits"]["daily_reviews"]
+    print("하루 상한: " + ("없음" if limit is None else f"{limit}회 — 없애려면 설정의 limits.daily_reviews를 null로 바꾸세요"))
     print(f"스크립트: {script}")
     print(f"plist  : {plist} (등록하지 않았습니다)")
     print(f"claude : {claude or '찾지 못함 — 설정의 review.claude_bin에 절대 경로를 적으세요'}")
@@ -691,7 +703,7 @@ def cmd_status(args) -> int:
     d = state.get("daily", {})
     print(f"launchd : {'등록됨' if loaded else '등록 안 됨'} ({LABEL}), 주기 {cfg['interval_sec']}초")
     print(f"오늘    : 리뷰 {d.get('count', 0) if d.get('date') == dt.datetime.now().strftime('%Y-%m-%d') else 0}"
-          f"/{cfg['limits']['daily_reviews']}회")
+          f"{limit_text(cfg)}")
     for repo in cfg["repos"]:
         rs = state.get("repos", {}).get(repo)
         if not rs:
