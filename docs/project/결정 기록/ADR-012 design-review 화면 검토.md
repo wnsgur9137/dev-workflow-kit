@@ -57,6 +57,6 @@ MoaMoa에서 사람이 지시하며 진행한 전체 디자인 검토(2026-12-14
 ## 재검토 조건
 
 - **macOS 지원(2차)**: GUI 세션에서 E1(`-AppleInterfaceStyle Dark` 실행 인자로 앱만 다크)·E2(손쉬운 사용 API로 SwiftUI·AppKit 창 크기)를 돌린 뒤 계획 문서 §10의 추천(창 캡처 `screencapture -l`, 창 크기 세 가지 + 접근성 요소 목록, 데모 모드 또는 bundle ID를 바꾼 빌드, XCUITest는 그 뒤)을 확정한다.
-- Xcode가 `simctl`에 자세 명령을 더하면 JXA를 걷어낸다. Device Hub에 텐트 버튼이 생기면 자세 목록에 더한다.
+- Xcode가 `simctl`에 자세 명령을 더하면 JXA를 걷어낸다. **(12-21)** hinge(HID 이벤트)가 있으면 그것으로 자세를 바꾸게 했다 — [ADR-014](ADR-014%20design-review%20Duo%20자세%20hinge.md). Device Hub 방식은 hinge가 없을 때 쓴다. Device Hub에 텐트 버튼이 생기면 자세 목록에 더한다.
 - MobileBuildMCP UI 자동화가 첫 동시 호출에서도 안정되면 데우기 단계를 뺀다.
 - 구현 뒤 다시 찍어 비교하는 `--compare`가 필요해지면 실행 폴더의 `shots/index.jsonl`을 기준으로 2차에 더한다.

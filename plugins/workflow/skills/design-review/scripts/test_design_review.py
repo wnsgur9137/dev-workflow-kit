@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""design_review.py·contrast.py 동작 테스트. simctl·osascript는 가짜로 바꿔 시뮬레이터·GUI 없이 돈다.
+"""design_review.py·contrast.py 동작 테스트. simctl·osascript·hinge는 가짜로 바꿔 시뮬레이터·GUI 없이 돈다.
 
 실행: python3 -m unittest discover -s plugins/workflow/skills/design-review/scripts -v
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import io
 import getpass
 import json
 import os
@@ -26,6 +28,7 @@ import design_review as dr  # noqa: E402
 PRO = "AAAA-PRO"
 DUO = "BBBB-DUO"
 OLD = "CCCC-OLD"
+HINGE = "/fake/hinge"
 
 
 def png_bytes(w: int, h: int) -> bytes:
@@ -56,6 +59,13 @@ class FakeSim:
         self.session = "Aqua"
         self.console = None  # None이면 ioreg 실패를 흉내 낸다
         self.locked = False
+        # 가짜 hinge(HINGE 경로로 불림)
+        self.hinge_version = "0.3.1"
+        self.hinge_missing = False
+        self.hinge_error = ""
+        self.hinge_orient_broken = False
+        self.hinge_active: str | None = None  # 정하면 posture의 activeDisplay를 이 값으로
+        self.angle = 0.0
         types = root / "types"
         self.bundles = {}
         for tid, displays in {
@@ -94,7 +104,9 @@ class FakeSim:
             if self.console == "nokey":  # IOConsoleUsers 키가 없음 → launchctl 대비책
                 return self.cp(cmd, out=plistlib.dumps({"Other": 1}).decode())
             return self.cp(cmd, out=plistlib.dumps({"IOConsoleUsers": users}).decode())
-        if cmd[0] == "osascript":
+        if cmd[0] == HINGE:
+            res = self.hinge(cmd)
+        elif cmd[0] == "osascript":
             res = self.osa(cmd)
         else:
             res = self.simctl(cmd, cmd[2:])
@@ -116,6 +128,31 @@ class FakeSim:
         elif btn == "Rotate Right":
             self.duo_orient = 1 - self.duo_orient
         return self.cp(cmd, out="ok")
+
+    def hinge(self, cmd):
+        if self.hinge_missing:
+            raise FileNotFoundError(cmd[0])
+        if cmd[1] == "--version":
+            return self.cp(cmd, out=self.hinge_version + "\n")
+        assert cmd[1] == "-d", cmd
+        args = cmd[3:]
+        if self.hinge_error:
+            return self.cp(cmd, err=self.hinge_error, rc=1)
+        op = args[0]
+        if op == "get":
+            return self.cp(cmd, out=f"{self.angle:.1f}\n")
+        if op in ("set", "sweep"):
+            self.angle = float(args[-1] if op == "set" else args[2])
+            self.duo_open = self.angle > 30
+            return self.cp(cmd)
+        if op == "orient":
+            if not self.hinge_orient_broken:  # 안쪽 화면은 바깥과 90° 어긋난다: portrait 이벤트 → 안쪽 가로
+                self.duo_orient = 0 if args[1] in ("portrait", "portrait-upside-down") else 1
+            return self.cp(cmd)
+        if op == "posture":
+            active = self.hinge_active or ("LCD-1" if self.duo_open else "LCD")
+            return self.cp(cmd, out=json.dumps({"device": {"udid": cmd[2]}, "angle": self.angle, "activeDisplay": active}))
+        raise AssertionError(f"모르는 hinge 호출: {args}")
 
     def simctl(self, cmd, a):
         if a[:2] == ["list", "devices"]:
@@ -188,11 +225,14 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.env = {k: os.environ.get(k) for k in ("DR_STATE_DIR", "DR_NO_WAIT_UI", "DR_POSTURE_WAIT", "DR_RETENTION_DAYS")}
+        self.env = {k: os.environ.get(k) for k in ("DR_STATE_DIR", "DR_NO_WAIT_UI", "DR_POSTURE_WAIT", "DR_RETENTION_DAYS",
+                                                   "DR_DUO_BACKEND", "DR_HINGE")}
         os.environ["DR_STATE_DIR"] = str(self.root / "state")
         os.environ["DR_NO_WAIT_UI"] = "1"
         os.environ["DR_POSTURE_WAIT"] = "0"
         os.environ.pop("DR_RETENTION_DAYS", None)
+        os.environ["DR_DUO_BACKEND"] = "devicehub"  # 이 Mac에 hinge가 깔려 있어도 Device Hub 테스트가 그대로 돌게
+        os.environ.pop("DR_HINGE", None)
         self.sim = FakeSim(self.root)
         self._orig_run = dr.run_cmd
         self._orig_sleep = dr.time.sleep
@@ -793,6 +833,138 @@ class DuoTest(Base):
         with self.assertRaises(dr.DRError):
             dr._press("iPhone Duo", "Home")
         self.assertEqual(self.presses(), [])
+
+
+class HingeTest(Base):
+    """hinge(HID 이벤트)로 자세를 바꾸는 경로."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["DR_DUO_BACKEND"] = "auto"
+        os.environ["DR_HINGE"] = HINGE
+        self.run_dir = self.newrun()
+        dr.state_save(self.run_dir, [DUO])
+        dr.state_prepare(self.run_dir)
+
+    def hinge_ops(self):
+        return [c[3:] for c in self.sim.calls if c[0] == HINGE and c[1] == "-d"]
+
+    def no_devicehub(self):
+        self.assertFalse(any(c[0] in ("osascript", "ioreg", "launchctl") for c in self.sim.calls))
+
+    def test_backend_auto_picks_hinge(self):
+        self.assertEqual(dr.duo_backend(), ("hinge", "0.3.1"))
+
+    def test_old_or_unreadable_hinge_falls_back(self):
+        for ver in ("0.2.9", "garbage"):
+            self.sim.hinge_version = ver
+            self.assertEqual(dr.duo_backend(), ("devicehub", ""))
+        self.sim.hinge_version = "0.3.1"
+        self.sim.hinge_missing = True
+        self.assertEqual(dr.duo_backend(), ("devicehub", ""))
+
+    def test_forced_hinge_without_hinge_is_code_5(self):
+        os.environ["DR_DUO_BACKEND"] = "hinge"
+        self.sim.hinge_missing = True
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, DUO, "open")
+        self.assertEqual(e.exception.code, 5)
+        self.assertIn("DR_DUO_BACKEND=devicehub", str(e.exception))
+        self.sim.hinge_missing = False
+        self.sim.hinge_version = "0.2.0"
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_backend()
+        self.assertIn("0.3.0 이상", str(e.exception))
+
+    def test_unknown_backend_is_argument_error(self):
+        os.environ["DR_DUO_BACKEND"] = "magic"
+        self.assertEqual(dr.main(["duo", "check", DUO]), 2)
+
+    def test_closed(self):
+        self.sim.duo_orient = 1
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "closed"), "primary")
+        self.assertFalse(self.sim.duo_open)
+        self.assertEqual(self.sim.duo_orient, 0)  # 안쪽 가로에서 닫는다
+        ops = self.hinge_ops()
+        self.assertIn(["sweep", "0.0", "180", "0.5"], ops)  # 닫힘→펼침은 한 번에 바꾸지 않는다
+        self.assertIn(["set", "0"], ops)
+        self.no_devicehub()
+
+    def test_open_half_and_rotated(self):
+        for posture, orient, angle in (("open", 0, 180), ("half", 0, 130), ("rotopen", 1, 180), ("rothalf", 1, 130)):
+            self.assertEqual(dr.duo_set(self.run_dir, DUO, posture), "primary-1", posture)
+            self.assertEqual(self.sim.duo_orient, orient, posture)
+            self.assertEqual(self.sim.angle, angle, posture)
+        self.no_devicehub()
+
+    def test_same_name_duo_and_devicehub_lock_do_not_matter(self):
+        # UDID로 정하므로 이름이 같은 Duo가 있어도 되고, Device Hub 전역 잠금도 쓰지 않는다
+        self.sim.extra_duo = True
+        other = dr.lock_path("devicehub")
+        other.mkdir(parents=True)
+        (other / "owner").write_text(f"pid:{os.getppid()}\n")
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "half"), "primary-1")
+
+    def test_locked_screen_does_not_matter(self):
+        self.sim.session, self.sim.console, self.sim.locked = "Background", "me", True
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "open"), "primary-1")
+
+    def test_wrong_active_display_fails(self):
+        self.sim.hinge_active = "LCD"  # 펼쳤는데 바깥 화면이 UI를 띄움(경로에 따라 생길 수 있음)
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, DUO, "half")
+        self.assertIn("primary-1", str(e.exception))
+
+    def test_closed_outer_landscape_refused(self):
+        self.sim.outer_landscape = True
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, DUO, "closed")
+        self.assertIn("가로", str(e.exception))
+
+    def test_rotation_that_never_takes_effect_fails(self):
+        self.sim.duo_orient = 1
+        self.sim.hinge_orient_broken = True
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, DUO, "open")
+        self.assertIn("방향", str(e.exception))
+        self.assertEqual(len([o for o in self.hinge_ops() if o[0] == "orient"]), len(dr.HINGE_ORIENTS))
+
+    def test_hinge_failure_is_reported(self):
+        self.sim.hinge_error = "hinge: no booted simulator matches"
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, DUO, "open")
+        self.assertIn("no booted simulator", str(e.exception))
+
+    def test_restore(self):
+        dr.duo_set(self.run_dir, DUO, "rothalf")
+        dr.duo_restore(self.run_dir, DUO)
+        self.assertEqual((self.sim.angle, self.sim.duo_orient), (180, 0))
+        self.no_devicehub()
+
+    def test_device_must_be_owned_and_foldable(self):
+        with self.assertRaises(dr.DRError):
+            dr.duo_set(self.newrun(), DUO, "open")  # 이 실행이 잠그지 않은 기기
+        dr.state_save(self.run_dir, [PRO]); dr.state_prepare(self.run_dir)
+        with self.assertRaises(dr.DRError) as e:
+            dr.duo_set(self.run_dir, PRO, "open")
+        self.assertEqual(e.exception.code, 2)
+
+    def test_check(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(dr.main(["duo", "check", DUO]), 0)
+        self.assertEqual(out.getvalue().strip(), "backend: hinge 0.3.1")
+        self.no_devicehub()
+        os.environ["DR_DUO_BACKEND"] = "devicehub"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(dr.main(["duo", "check", DUO]), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[0], "backend: devicehub")
+        self.assertIn("Partially Open", lines)
+        self.sim.buttons = ["Closed", "Open"]  # Device Hub 방식은 버튼이 빠지면 실패
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dr.main(["duo", "check", DUO]), 1)
 
 
 class ReportTest(Base):

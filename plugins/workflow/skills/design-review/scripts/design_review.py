@@ -2,7 +2,9 @@
 """/workflow:design-review 도우미 — iOS 시뮬레이터 기기 고르기·상태 저장과 되돌리기·여러 기기 동시 촬영·Duo 자세·실행 폴더.
 
 표준 라이브러리만 쓴다. 시뮬레이터는 `xcrun simctl`로 다루고(환경 변수 DR_SIMCTL로 바꿀 수 있음),
-Duo 자세는 같은 폴더의 duo_posture.js(JXA)를 osascript로 부른다.
+Duo 자세는 PATH에 hinge(https://github.com/artemnovichkov/hinge, 0.3.0 이상)가 있으면 그것으로 바꾸고(HID 이벤트 —
+Device Hub·손쉬운 사용 권한이 필요 없음), 없으면 같은 폴더의 duo_posture.js(JXA)로 Device Hub 버튼을 누른다.
+DR_DUO_BACKEND=auto|hinge|devicehub로 고를 수 있고, DR_HINGE로 hinge 경로를 줄 수 있다.
 
 사용:
   design_review.py devices [--json]
@@ -14,12 +16,14 @@ Duo 자세는 같은 폴더의 duo_posture.js(JXA)를 osascript로 부른다.
   design_review.py state restore <실행 폴더>
   design_review.py shot <실행 폴더> --screen=<ID> [--state=<상태>] [--modes=light,dark,ax]
                         [--devices=<UDID>,...] [--display=<이름>] [--posture=<자세|current>] [--parallel=N] [--settle-ms=N]
+  design_review.py duo check <UDID>
   design_review.py duo buttons <UDID>
   design_review.py duo set <실행 폴더> <UDID> <closed|half|open|rothalf|rotopen>
   design_review.py duo restore <실행 폴더> <UDID>
   design_review.py report <실행 폴더>
 
-종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음 · 5 손쉬운 사용 권한·GUI 없음 · 6 기기 잠김
+종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음
+          · 5 손쉬운 사용 권한·GUI 없음(또는 DR_DUO_BACKEND=hinge인데 hinge 없음) · 6 기기 잠김
 """
 from __future__ import annotations
 
@@ -54,6 +58,14 @@ MODES = {
 POSTURES = ("closed", "half", "open", "rothalf", "rotopen")
 # Device Hub 아래 막대의 자세 버튼 help 문구. 이 넷만 누른다.
 DUO_BUTTONS = ("Closed", "Partially Open", "Open", "Rotate Right")
+# hinge: posture·orient·sweep이 있는 첫 버전. 반쯤 접힘은 Device Hub "Partially Open"과 같은 130°.
+HINGE_MIN = (0, 3, 0)
+HINGE_HALF = 130
+# 안쪽 화면 방향을 맞출 때 이 차례로 orient를 보낸다. 값과 화면 방향의 짝은 화면마다 달라(안쪽은 바깥과 90° 어긋남)
+# 보낸 뒤 찍은 이미지로 확인한다.
+HINGE_ORIENTS = ("portrait", "landscape-left", "landscape-right", "portrait-upside-down")
+# hinge posture의 화면 이름(devicectl) → simctl io --display 이름
+HINGE_DISPLAYS = {"LCD": "primary", "LCD-1": "primary-1"}
 SAFE_NAME = re.compile(r"[^0-9A-Za-z가-힣._-]+")
 
 
@@ -721,15 +733,16 @@ def _jxa(device_name: str, action: str, arg: str = "") -> subprocess.CompletedPr
     return cp
 
 
-def _foldable_name(udid: str) -> str:
-    """Device Hub는 기기를 이름으로만 찾을 수 있다 — 이름이 같은 기기가 여럿이면 다른 기기를 누를 수 있어 거부한다."""
+def _foldable_name(udid: str, unique: bool = True) -> str:
+    """Device Hub는 기기를 이름으로만 찾을 수 있다 — 이름이 같은 기기가 여럿이면 다른 기기를 누를 수 있어 거부한다.
+    hinge는 UDID로 기기를 정하므로 unique=False로 부른다."""
     devs = list_devices()
     me = next((d for d in devs if d["udid"] == udid), None)
     if not me:
         raise DRError(f"기기를 찾지 못했습니다: {udid}", 4)
     if not me["foldable"]:
         raise DRError(f"접이식 기기가 아닙니다: {me['name']}", 2)
-    if sum(1 for d in devs if d["name"] == me["name"]) > 1:
+    if unique and sum(1 for d in devs if d["name"] == me["name"]) > 1:
         raise DRError(f"이름이 같은 기기가 여럿이라 Device Hub에서 구별할 수 없습니다: {me['name']} — 하나의 이름을 바꾸세요"
                       " (Xcode → Devices and Simulators → 이름 바꾸기)", 3)
     return me["name"]
@@ -792,10 +805,136 @@ def _rotate_to(run: Path, udid: str, name: str, want: int) -> None:
     raise DRError("안쪽 화면 방향을 맞추지 못했습니다")
 
 
+# ---------------------------------------------------------------- Duo 자세 — hinge (HID 이벤트)
+
+def _hinge_bin() -> str | None:
+    return os.environ.get("DR_HINGE") or shutil.which("hinge")
+
+
+def _hinge_version(binary: str) -> tuple[int, int, int] | None:
+    try:
+        cp = run_cmd([binary, "--version"], timeout=20, check=False)
+    except (OSError, DRError):
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", cp.stdout or "")
+    return tuple(int(x) for x in m.groups()) if cp.returncode == 0 and m else None  # type: ignore[return-value]
+
+
+def duo_backend() -> tuple[str, str]:
+    """("hinge", 버전) 또는 ("devicehub", ""). DR_DUO_BACKEND=auto(기본)면 쓸 수 있는 hinge가 있을 때 hinge."""
+    want = os.environ.get("DR_DUO_BACKEND", "auto") or "auto"
+    if want not in ("auto", "hinge", "devicehub"):
+        raise DRError(f"DR_DUO_BACKEND는 auto·hinge·devicehub 중 하나입니다: {want}", 2)
+    if want == "devicehub":
+        return "devicehub", ""
+    binary = _hinge_bin()
+    ver = _hinge_version(binary) if binary else None
+    if ver is not None and ver >= HINGE_MIN:
+        return "hinge", ".".join(map(str, ver))
+    if want == "hinge":
+        why = ("hinge를 찾지 못했습니다" if not binary else
+               "hinge 버전을 읽지 못했습니다" if ver is None else
+               f"hinge {'.'.join(map(str, ver))} — {'.'.join(map(str, HINGE_MIN))} 이상이 필요합니다")
+        raise DRError(f"{why} (설치: brew install artemnovichkov/tap/hinge · Device Hub로 하려면 DR_DUO_BACKEND=devicehub)", 5)
+    return "devicehub", ""
+
+
+def _hinge(udid: str, *args: str) -> subprocess.CompletedProcess:
+    binary = _hinge_bin() or "hinge"
+    try:
+        cp = run_cmd([binary, "-d", udid, *args], timeout=60, check=False)
+    except OSError as e:
+        raise DRError(f"hinge를 실행하지 못했습니다: {e}") from e
+    if cp.returncode != 0:
+        raise DRError(f"hinge {' '.join(args)} 실패: {(cp.stderr or cp.stdout).strip()[:300]}")
+    return cp
+
+
+def _hinge_wait() -> None:
+    time.sleep(float(os.environ.get("DR_POSTURE_WAIT", "1")))
+
+
+def _hinge_move(udid: str, target: int) -> None:
+    """경첩을 target°로. 지금 각도에서 0.5초에 걸쳐 옮긴 뒤 target을 다시 보내 CoreMotion으로 확인한다
+    (iOS 27.1 런타임은 닫힘↔펼침을 한 번에 바꾸면 화면 전환이 멈춘다 — duoctl README)."""
+    cur = None
+    with contextlib.suppress(DRError, ValueError):
+        cur = float(_hinge(udid, "get").stdout.strip())
+    if cur is not None and abs(cur - target) > 1:
+        _hinge(udid, "sweep", f"{cur:.1f}", str(target), "0.5")
+    _hinge(udid, "set", str(target))
+
+
+def _hinge_active(udid: str) -> str | None:
+    """UI가 떠 있는 화면의 simctl 이름(primary·primary-1). 모르면 None."""
+    try:
+        data = json.loads(_hinge(udid, "posture", "--json").stdout)
+    except (DRError, ValueError):
+        return None
+    return HINGE_DISPLAYS.get(str(data.get("activeDisplay"))) if isinstance(data, dict) else None
+
+
+def _hinge_wait_active(udid: str, want: str) -> None:
+    """화면 전환은 경첩보다 늦게(최대 3초) 따라온다 — 원하는 화면이 켜질 때까지 기다린다."""
+    got = None
+    for i in range(8):
+        got = _hinge_active(udid)
+        if got == want:
+            return
+        if i < 7:
+            time.sleep(1)
+    raise DRError(f"{want} 화면이 켜지지 않았습니다(지금: {got or '알 수 없음'}) — 자세를 확인하고 다시 하세요")
+
+
+def _hinge_rotate_to(run: Path, udid: str, want: int) -> None:
+    """펼친 상태에서 안쪽 화면을 가로(0)·세로(1)로. orient를 차례로 보내고 찍은 이미지로 확인한다."""
+    if _inner_orientation(run, udid) == want:
+        return
+    for o in HINGE_ORIENTS:
+        _hinge(udid, "orient", o)
+        _hinge_wait()
+        if _inner_orientation(run, udid) == want:
+            return
+    raise DRError("안쪽 화면 방향을 맞추지 못했습니다")
+
+
+def _duo_set_hinge(run: Path, udid: str, posture: str) -> str:
+    _own_device(run, udid)
+    _foldable_name(udid, unique=False)
+    _hinge_move(udid, 180)
+    if posture == "closed":
+        _hinge_rotate_to(run, udid, 0)  # Device Hub 방식과 같이 안쪽 가로에서 닫아야 바깥이 세로로 뜬다
+        _hinge_move(udid, 0)
+        _hinge_wait_active(udid, "primary")
+        if _stable_orientation(run, udid, "primary") == 0:
+            raise DRError("닫힘 뒤 바깥 화면이 가로입니다 — 자세를 확인하고 다시 하세요")
+        return "primary"
+    _hinge_rotate_to(run, udid, 1 if posture.startswith("rot") else 0)
+    if posture.endswith("half"):
+        _hinge_move(udid, HINGE_HALF)
+    _hinge_wait_active(udid, "primary-1")
+    return "primary-1"
+
+
+def duo_check(udid: str) -> list[str]:
+    """자세를 바꿀 준비가 됐는지 본다. 첫 줄은 "backend: hinge <버전>" 또는 "backend: devicehub", 그 뒤는 Device Hub 버튼."""
+    backend, ver = duo_backend()
+    if backend == "hinge":
+        _foldable_name(udid, unique=False)
+        try:
+            json.loads(_hinge(udid, "posture", "--json").stdout)
+        except ValueError as e:
+            raise DRError(f"hinge posture 출력을 읽지 못했습니다: {e}") from e
+        return [f"backend: hinge {ver}"]
+    return ["backend: devicehub"] + duo_buttons(udid)
+
+
 def duo_set(run: Path, udid: str, posture: str) -> str:
-    """자세를 바꾸고 찍을 display 이름을 돌려준다. Device Hub 창은 하나라 전역 잠금을 건다."""
+    """자세를 바꾸고 찍을 display 이름을 돌려준다. Device Hub 방식은 창이 하나라 전역 잠금을 건다(hinge는 기기마다 따로)."""
     if posture not in POSTURES:
         raise DRError(f"모르는 자세: {posture}", 2)
+    if duo_backend()[0] == "hinge":
+        return _duo_set_hinge(run, udid, posture)
     _own_device(run, udid)
     name = _foldable_name(udid)
     acquire_lock("devicehub")
@@ -822,6 +961,11 @@ def duo_set(run: Path, udid: str, posture: str) -> str:
 def duo_restore(run: Path, udid: str) -> None:
     """처음 자세는 알 수 없으므로 "펼침 + 안쪽 가로"로 돌린다."""
     _own_device(run, udid)
+    if duo_backend()[0] == "hinge":
+        _foldable_name(udid, unique=False)
+        _hinge_move(udid, 180)
+        _hinge_rotate_to(run, udid, 0)
+        return
     name = _foldable_name(udid)
     acquire_lock("devicehub")
     try:
@@ -967,10 +1111,17 @@ def main(argv: list[str]) -> int:
             return 0 if all(it["ok"] for it in res) else 1
         elif cmd == "duo":
             if not pos:
-                raise DRError("duo buttons|set|restore ...", 2)
+                raise DRError("duo check|buttons|set|restore ...", 2)
             sub = pos[0]
-            if sub == "buttons" and len(pos) == 2:
-                btns = duo_buttons(pos[1])
+            if sub in ("check", "buttons") and len(pos) == 2:
+                if sub == "check":
+                    lines = duo_check(pos[1])
+                    print(lines[0])
+                    if lines[0].startswith("backend: hinge"):
+                        return 0
+                    btns = lines[1:]
+                else:
+                    btns = duo_buttons(pos[1])
                 for b in btns:
                     print(b)
                 if btns and btns[0] == "(막대 미확정)":  # 진단용 목록 — 누를 수 없으니 통과시키지 않는다
@@ -986,7 +1137,7 @@ def main(argv: list[str]) -> int:
                 duo_restore(_run_path(pos[1]), pos[2])
                 print("펼침 + 안쪽 가로로 되돌림")
             else:
-                raise DRError("duo buttons <UDID> | set <실행 폴더> <UDID> <자세> | restore <실행 폴더> <UDID>", 2)
+                raise DRError("duo check <UDID> | buttons <UDID> | set <실행 폴더> <UDID> <자세> | restore <실행 폴더> <UDID>", 2)
         elif cmd == "report":
             if not pos:
                 raise DRError("report <실행 폴더>", 2)

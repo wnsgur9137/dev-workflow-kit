@@ -15,6 +15,7 @@ created: 2026-12-16
 > - **넘겨주기:** 목업과 구현은 이미 있는 `/pipeline`과 `/orchestrate`에 넘긴다.
 > - **진행(2026-12-17):** 미정 Q1~Q12를 추천안대로 확정하고 실험 E3~E6을 돌려 [ADR-012](결정%20기록/ADR-012%20design-review%20화면%20검토.md)로 남겼다. iOS를 workflow 3.6.0으로 구현했다. macOS(§10)는 E1·E2를 GUI 세션에서 실험한 뒤 2차로 한다.
 > - **진행(2026-12-18):** E1·E2를 GUI 세션에서 돌려 §10을 확정하고 [ADR-013](결정%20기록/ADR-013%20design-review%20macOS%20앱.md)으로 남겼다. macOS를 workflow 3.7.0으로 구현했다.
+> - **진행(2026-12-21):** Duo 자세를 hinge(HID 이벤트)가 있으면 그것으로 바꾸게 했다 — [ADR-014](결정%20기록/ADR-014%20design-review%20Duo%20자세%20hinge.md), workflow 3.8.0. 아래 §8의 Device Hub 방식은 hinge가 없을 때의 방법으로 남는다.
 
 ## 1. 배경
 MoaMoa에서 사람이 지시하며 진행한 디자인 검토를 매번 같은 절차로 돌릴 수 있게 만든다.

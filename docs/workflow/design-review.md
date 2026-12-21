@@ -5,7 +5,7 @@ tags: [workflow, command]
 
 # /workflow:design-review
 
-상위: [Home](../Home.md) · [README](../../README.md) · 설계: [ADR-012](../project/결정%20기록/ADR-012%20design-review%20화면%20검토.md) · macOS: [ADR-013](../project/결정%20기록/ADR-013%20design-review%20macOS%20앱.md) · 계획: [design-review 계획](../project/design-review%20계획.md)
+상위: [Home](../Home.md) · [README](../../README.md) · 설계: [ADR-012](../project/결정%20기록/ADR-012%20design-review%20화면%20검토.md) · macOS: [ADR-013](../project/결정%20기록/ADR-013%20design-review%20macOS%20앱.md) · Duo 자세: [ADR-014](../project/결정%20기록/ADR-014%20design-review%20Duo%20자세%20hinge.md) · 계획: [design-review 계획](../project/design-review%20계획.md)
 
 이 Mac의 **iOS 시뮬레이터 여러 대**에서 앱 화면을 라이트·다크·큰 글자(AX5)로 찍고, **화면 디자인·접근성·코드 일관성** 관점의 에이전트 셋으로 동시에 진단한 뒤, 검증·합친 보고서를 보여 주고 결정을 받아 이슈를 만듭니다. iPhone Duo 같은 접이식 기기는 **자세마다** 찍습니다. `--platform=macos`면 이 Mac에서 **macOS 앱 창**을 창 크기(최소·기본·넓게)마다 라이트·다크로 찍습니다. 목업과 구현은 [`/pipeline`](pipeline.md)·[`/orchestrate`](orchestrate.md)에 넘깁니다.
 
@@ -45,10 +45,12 @@ tags: [workflow, command]
 | Xcode(`simctl`) | 항상 | 중단 |
 | MobileBuildMCP | 빌드·화면 이동·화면 안정 대기·접근성 요소 목록 | 데모 훅·딥 링크·사람 이동으로 대신, 요소 목록 없이 진단 |
 | 데모 데이터 실행 방법 | 실제 데이터가 찍히지 않게 | 계속할지 묻는다 |
-| GUI 로그인 세션(화면 잠기지 않음) + 손쉬운 사용 권한 | 접이식 기기의 자세를 둘 이상 찍을 때만 | 권한 켜기 / 접이식 빼기 / 지금 자세로만 중에서 고름 |
-| Device Hub 열기 | 위와 같음 | 같음 |
+| [hinge](https://github.com/artemnovichkov/hinge) 0.3.0 이상 (권장) | 접이식 기기의 자세를 둘 이상 찍을 때 | 아래 Device Hub 방식으로 |
+| (hinge가 없을 때) GUI 로그인 세션(화면 잠기지 않음) + 손쉬운 사용 권한 + Device Hub 열기 | 위와 같음 | 권한 켜기 / 접이식 빼기 / 지금 자세로만 중에서 고름 |
 
-> Mac 화면이 잠기면 Device Hub 창을 다룰 수 없어 자세 바꾸기가 종료 코드 5로 멈춥니다. 자세를 여러 개 찍는 동안에는 자동 잠금이 걸리지 않게 하세요 — 잠자기는 `caffeinate -di`로 막고, 화면 보호기와 "잠금 화면 → 암호 요구"는 잠시 끄세요. 터미널 앱이 로그인 전에 떠서 백그라운드 세션이어도, 화면 앞 사용자가 본인이고 잠기지 않았으면 동작합니다.
+> **hinge가 있으면** Device Hub가 보내는 HID 이벤트를 시뮬레이터 안에서 직접 보내 자세를 바꿉니다. GUI 세션·손쉬운 사용 권한·Device Hub 창이 필요 없고, 자세 하나가 몇 초면 바뀌며, 접이식 기기 여러 대를 동시에 다룰 수 있습니다. 설치: `brew install artemnovichkov/tap/hinge`(Command Line Tools가 오래됐다고 거부하면 저장소를 받아 `skills/hinge/scripts/hinge`를 PATH에 연결). `DR_DUO_BACKEND=hinge|devicehub`로 방식을 고정할 수 있습니다. hinge는 비공개 인터페이스를 쓰므로 Xcode가 바뀌어 깨지면 `DR_DUO_BACKEND=devicehub`로 돌리세요. 검증한 조합: Xcode 27.3 · iOS 27.2 · hinge 0.3.1.
+
+> **Device Hub 방식에서** Mac 화면이 잠기면 Device Hub 창을 다룰 수 없어 자세 바꾸기가 종료 코드 5로 멈춥니다. 자세를 여러 개 찍는 동안에는 자동 잠금이 걸리지 않게 하세요 — 잠자기는 `caffeinate -di`로 막고, 화면 보호기와 "잠금 화면 → 암호 요구"는 잠시 끄세요. 터미널 앱이 로그인 전에 떠서 백그라운드 세션이어도, 화면 앞 사용자가 본인이고 잠기지 않았으면 동작합니다.
 
 ## macOS 앱
 
@@ -75,10 +77,10 @@ skill은 도구를 설치하거나, 기기·런타임을 만들거나, 권한을
   ```
 
 - **동시 촬영:** 같은 화면을 모든 기기에서 같은 차례로 찍습니다. 빌드는 한 번 하고 기기마다 설치합니다.
-- **접이식 기기:** 화면이 둘 이상인 기기 종류를 접이식으로 봅니다(이름이 아니라 기기 정보로 판정). 자세 하나로 바꾸고 모든 화면을 찍은 뒤 다음 자세로 갑니다. 방향은 찍은 이미지의 가로·세로로 확인합니다(왼쪽·오른쪽 어느 쪽으로 돌았는지는 알 수 없습니다). 텐트 자세는 Device Hub에 버튼이 없어 찍지 못하고 보고서에 "실기기 확인 필요"로 남깁니다. 끝나면 "펼침 + 안쪽 가로"로 돌려놓습니다.
+- **접이식 기기:** 화면이 둘 이상인 기기 종류를 접이식으로 봅니다(이름이 아니라 기기 정보로 판정). 자세 하나로 바꾸고 모든 화면을 찍은 뒤 다음 자세로 갑니다. 방향은 찍은 이미지의 가로·세로로 확인합니다(왼쪽·오른쪽 어느 쪽으로 돌았는지는 알 수 없습니다). 텐트 자세는 Device Hub에 버튼이 없고 hinge로도 만들 수 없어 찍지 못하고 보고서에 "실기기 확인 필요"로 남깁니다. 끝나면 "펼침 + 안쪽 가로"로 돌려놓습니다.
 - **상태 되돌리기:** 화면 모드·글자 크기·상태 막대·켜짐을 시작 때 저장하고, 끝날 때와 중단될 때 되돌립니다. 원래 꺼져 있던 기기만 끕니다. 초기화(`erase`)는 하지 않습니다. 촬영 중에는 상태 막대를 9:41·배터리 100%로 고정합니다.
 - **잠금:** 같은 기기를 두 실행이 함께 쓰지 못합니다. 잠금은 그 실행이 기기를 되돌릴 때까지 유지되고, 되돌리지 못한 기기는 잠금이 남습니다. 앞 실행이 비정상으로 끝나 잠금이 남았으면, 오류 메시지가 알려 주는 `state restore` 명령으로 그 실행의 기기를 되돌리면 풀립니다. 되돌리지 않은 기기가 있는 실행 폴더는 30일이 지나도 지우지 않습니다(원래 값이 거기에만 있음).
-- **이름이 같은 기기:** iOS 버전만 다른 같은 이름의 기기는 함께 찍을 수 있고 스크린샷 폴더 이름에 버전이 붙습니다(`iPhone-18-Pro-26.0`). 단 접이식 기기는 Device Hub가 이름으로만 기기를 찾으므로, 같은 이름이 둘 이상이면 자세를 바꾸지 않고 멈춥니다(이름을 바꾸면 됩니다).
+- **이름이 같은 기기:** iOS 버전만 다른 같은 이름의 기기는 함께 찍을 수 있고 스크린샷 폴더 이름에 버전이 붙습니다(`iPhone-18-Pro-26.0`). 단 Device Hub 방식은 이름으로만 기기를 찾으므로, 같은 이름의 접이식 기기가 둘 이상이면 자세를 바꾸지 않고 멈춥니다(이름을 바꾸면 됩니다). hinge 방식은 UDID로 정해 상관없습니다.
 
 ## 결과
 
@@ -123,7 +125,7 @@ skill이 부르는 스크립트입니다. 직접 써도 됩니다.
 | `design_review.py rundir <저장소>` | 실행 폴더 만들기 + 30일 지난 폴더 지우기 |
 | `design_review.py state save\|prepare\|restore <실행 폴더>` | 기기 상태 저장·촬영 준비·되돌리기, 기기 잠금 |
 | `design_review.py shot <실행 폴더> --screen=<ID> ...` | 모드별로 여러 기기 동시 촬영 |
-| `design_review.py duo buttons\|set\|restore` | 접이식 기기 자세 (Device Hub, GUI 세션 필요) |
+| `design_review.py duo check\|buttons\|set\|restore` | 접이식 기기 자세 (hinge가 있으면 hinge, 없으면 Device Hub — GUI 세션 필요) |
 | `design_review.py report <실행 폴더>` | `report.html` |
 | `scripts/mac_review.py save\|launch\|size\|shot\|ax\|press\|quit\|restore` | macOS 앱: 상태 저장·모드별 실행·창 크기·창만 촬영·요소 목록·이름으로 누르기·되돌리기 (GUI 세션, 손쉬운 사용·화면 기록 권한) |
 | `scripts/contrast.py <글자색> <배경색>` · `--pairs=<파일>` | WCAG 대비 (AA·AAA) |
