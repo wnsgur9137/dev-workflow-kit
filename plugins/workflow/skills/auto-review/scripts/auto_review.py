@@ -34,6 +34,10 @@ CODEX_TOOLS = [  # pr-review의 Codex 교차 리뷰 절차(templates/codex-revie
     "Bash(perl -e 'alarm 900; exec @ARGV' codex exec *)", "Bash(echo *)",
 ]
 
+RUN_BUDGET_MIN = 30  # 한 실행에서 이 시간이 지나면 새 리뷰를 시작하지 않고 다음 조회로 넘긴다
+PAUSE_MIN, PAUSE_MAX_MIN = 30, 240  # Claude를 쓸 수 없을 때 쉬는 시간 (연속이면 두 배씩)
+MAX_UNAVAILABLE = 12  # 다른 리뷰로 확인하지 못한 채 같은 PR만 계속 실패할 때의 끝
+
 DEFAULT_CONFIG: dict = {
     "repos": [],
     "repo_dirs": {},
@@ -52,7 +56,8 @@ DEFAULT_CONFIG: dict = {
         "allowed_users": [],
         "allow_association": ["OWNER", "MEMBER", "COLLABORATOR"],
     },
-    "limits": {"daily_reviews": 10, "per_pr_cooldown_min": 10},
+    "limits": {"daily_reviews": None,  # None(null)이면 하루 상한 없음, 0이면 리뷰하지 않음
+                "per_pr_cooldown_min": 10},
     "review": {
         "codex": False,
         "suggest": True,
@@ -109,7 +114,16 @@ def load_config(path: Path) -> dict:
     bad = [r for r in cfg["repos"] if not REPO_RE.match(r)]
     if bad:
         raise ValueError(f"repos 형식이 owner/repo가 아닙니다: {bad}")
+    check_limits(cfg)
     return cfg
+
+
+def check_limits(cfg: dict) -> None:
+    if not isinstance(cfg["limits"], dict):
+        raise ValueError("limits는 객체여야 합니다")
+    limit = cfg["limits"]["daily_reviews"]
+    if limit is not None and (type(limit) is not int or limit < 0):
+        raise ValueError(f"limits.daily_reviews는 null(상한 없음)이나 0 이상의 정수여야 합니다: {limit!r}")
 
 
 def write_json_atomic(path: Path, data: dict) -> None:
@@ -230,9 +244,9 @@ def neutralize(text: str, limit: int = 300) -> str:
 class AutoReview:
     def __init__(self, cfg: dict, state: dict, gh, log, dry_run: bool = False,
                  claude_runner=run_claude, clock=now, home_dir: Path | None = None,
-                 since: str | None = None):
+                 since: str | None = None, ignore_pause: bool = False):
         self.cfg, self.state, self.gh, self.log = cfg, state, gh, log
-        self.since = since
+        self.since, self.ignore_pause = since, ignore_pause
         self.dry_run, self.claude_runner, self.clock = dry_run, claude_runner, clock
         self.home = home_dir or home()
         self.me = ""
@@ -413,54 +427,123 @@ class AutoReview:
             else:
                 pending[pkey(job)] = job
         # 커서를 저장하기 전에 처리할 코멘트 요청을 함께 저장한다 (도중에 끝나도 다음 실행이 이어 감)
+        for job in pending.values():  # 이어받은 요청의 head를 이번 조회 값으로
+            job["head"] = self.pr_state(job["repo"], job["number"]).get("seen_head") or job.get("head")
         self.state["pending"] = list(pending.values())
         self.save()
-        for job in list(pending.values()) + initial:
-            self.process(job)
-            if job["kind"] == "comment":
-                self.state["pending"] = [j for j in self.state["pending"] if pkey(j) != pkey(job)]
-            self.save()
+        queue = list(pending.values()) + initial
+        until = (self.state.get("pause") or {}).get("until")
+        if queue and until and self.clock() < parse_iso(until) and not self.ignore_pause:
+            self.log(f"Claude를 쓸 수 없어 {until}까지 쉽니다 — 대기 {len(queue)}건 (바로 하려면 `run --now`)")
+            return
+        self.process_queue(queue)
 
-    def process(self, job: dict) -> None:
+    def process_queue(self, queue: list[dict]) -> None:
+        """차례로 리뷰한다. Claude를 쓸 수 없는 실패(사용량 한도·로그인 만료 등)는 PR 탓으로 세지 않는다.
+
+        그런 실패가 나면 판단을 미루고 다음 리뷰를 해 본다. 다음 리뷰가 돌면 그 PR의 실패로 세고,
+        다음도 같으면 남은 대기열을 두고 쉰다.
+        """
+        started = self.clock()
+        held: tuple[dict, str, str] | None = None
+        for i, job in enumerate(queue):
+            if i and (self.clock() - started).total_seconds() >= RUN_BUDGET_MIN * 60:
+                self.log(f"{RUN_BUDGET_MIN}분이 지나 남은 {len(queue) - i}건은 다음 조회에서 이어 갑니다")
+                break
+            result, public, logname = self.process(job)
+            if result == "unavailable":
+                if held:
+                    self.pause()
+                    return
+                held = (job, public, logname)
+                continue
+            if held and result != "skipped":
+                self.fail(*held)
+                self.drop_pending(held[0])
+                held = None
+            self.drop_pending(job)
+            self.save()
+        if held:
+            job, public, logname = held
+            ps = self.pr_state(job["repo"], job["number"])
+            ps["unavailable"] = ps.get("unavailable", 0) + 1
+            if ps["unavailable"] >= MAX_UNAVAILABLE:
+                ps.pop("unavailable")
+                ps["attempts"] = self.cfg["initial_review"]["max_attempts"]
+                self.fail(job, public, logname)
+                self.drop_pending(job)
+            self.pause()
+
+    def pause(self) -> None:
+        count = (self.state.get("pause") or {}).get("count", 0)
+        minutes = min(PAUSE_MIN * 2 ** min(count, 10), PAUSE_MAX_MIN)
+        self.state["pause"] = {"until": iso(self.clock() + dt.timedelta(minutes=minutes)), "count": count + 1}
+        self.log(f"Claude를 쓸 수 없습니다(사용량 한도·로그인·실행 파일 확인) — {minutes}분 쉬고 이어 갑니다")
+        self.save()
+
+    def drop_pending(self, job: dict) -> None:
+        if job["kind"] == "comment":
+            self.state["pending"] = [j for j in self.state["pending"] if pkey(j) != pkey(job)]
+
+    def process(self, job: dict) -> tuple[str, str, str]:
+        """(결과, 공개 사유, 로그 이름). 결과: ok · failed · unavailable(Claude를 쓸 수 없음) · skipped."""
         repo, n = job["repo"], job["number"]
         tag = f"[{repo}#{n}] {'코멘트 요청' if job['kind'] == 'comment' else '첫 리뷰'}"
         d = self.daily()
-        if d["count"] >= self.cfg["limits"]["daily_reviews"]:
+        limit = self.cfg["limits"]["daily_reviews"]
+        if limit is not None and d["count"] >= limit:
             if job["kind"] == "comment":
-                self.log(f"{tag}: 하루 한도 초과 — 거절")
+                self.log(f"{tag}: 하루 한도({limit}회) — 거절")
                 self.finish_comments(job, ok=False,
-                                     reason=f"오늘 리뷰 한도({self.cfg['limits']['daily_reviews']}회)를 넘었습니다. 내일 다시 요청하세요.")
+                                     reason="리뷰를 돌리는 기기에서 자동 리뷰를 꺼 두었습니다." if limit == 0 else
+                                     f"오늘 리뷰 한도({limit}회)를 넘었습니다. 내일 다시 요청하세요.")
             else:
-                self.log(f"{tag}: 하루 한도 초과 — 내일로 미룸")
-            return
+                self.log(f"{tag}: 하루 한도({limit}회) — 미룸")
+            return "skipped", "", ""
         cmd = self.claude_command(job)
         if self.dry_run:
             self.log(f"{tag}: (dry-run) 실행하지 않음: {' '.join(cmd[:3])}")
-            return
+            return "skipped", "", ""
         cwd = self.work_dir(repo)
         self.log(f"{tag}: 리뷰 시작 (cwd={cwd})")
         code, out = self.claude_runner(cmd, cwd, self.cfg["review"]["timeout_min"] * 60)
-        d["count"] += 1
         ok, summary, public = self.judge(code, out)
         logname = self.save_run(job, cmd, code, out)
+        if not ok:
+            self.log(f"{tag}: 실패 — {summary}")
+            if self.unavailable(code, public):
+                return "unavailable", public, logname
+        d["count"] += 1
+        self.state.pop("pause", None)
         ps = self.pr_state(repo, n)
+        ps.pop("unavailable", None)
         if ok:
             ps.update(reviewed=True, reviewed_head=job["head"], last_review_at=iso(self.clock()),
                       attempts=0)
             self.log(f"{tag}: 완료 — {summary}")
             if job["kind"] == "comment":
                 self.finish_comments(job, ok=True)
-        else:
-            self.log(f"{tag}: 실패 — {summary}")
-            if job["kind"] == "comment":
-                self.finish_comments(job, ok=False, reason=(
-                    f"리뷰를 게시하지 못했습니다: {public}. 자세한 내용은 리뷰를 돌린 기기의 로그({logname})에 있습니다."))
-            else:
-                ps["attempts"] = ps.get("attempts", 0) + 1
-                if ps["attempts"] >= self.cfg["initial_review"]["max_attempts"]:
-                    ps["gave_up"] = True
-                    self.log(f"{tag}: {ps['attempts']}회 실패 — 자동 리뷰를 포기합니다 "
-                             f"(`reset {repo}#{n}`로 다시 대상에 넣을 수 있음)")
+            return "ok", "", logname
+        self.fail(job, public, logname)
+        return "failed", public, logname
+
+    def fail(self, job: dict, public: str, logname: str) -> None:
+        """이 PR의 실패로 센다."""
+        if job["kind"] == "comment":
+            self.finish_comments(job, ok=False, reason=(
+                f"리뷰를 게시하지 못했습니다: {public}. 자세한 내용은 리뷰를 돌린 기기의 로그({logname})에 있습니다."))
+            return
+        ps = self.pr_state(job["repo"], job["number"])
+        ps["attempts"] = ps.get("attempts", 0) + 1
+        if ps["attempts"] >= self.cfg["initial_review"]["max_attempts"]:
+            ps["gave_up"] = True
+            self.log(f"[{pkey(job)}] 첫 리뷰: 여러 번 실패 — 자동 리뷰를 포기합니다 "
+                     f"(`reset {pkey(job)}`로 다시 대상에 넣을 수 있음)")
+
+    @staticmethod
+    def unavailable(code: int, public: str) -> bool:
+        """pr-review의 판단이 아니라 claude 자체가 돌지 못한 실패인가 (시간 초과는 아님)."""
+        return code == 127 or public.startswith("claude 실행 오류")
 
     def claude_command(self, job: dict) -> list[str]:
         rv = self.cfg["review"]
@@ -606,7 +689,8 @@ def cmd_run(args) -> int:
     if args.dry_run:
         log("(dry-run) 처리 기록·반응·답글·리뷰 실행 없이 판정만 합니다")
     try:
-        AutoReview(cfg, state, GitHub(), log, dry_run=args.dry_run, since=args.since).run()
+        AutoReview(cfg, state, GitHub(), log, dry_run=args.dry_run, since=args.since,
+                   ignore_pause=args.now).run()
     except GhError as e:
         log(f"중단: {e}")
         return 1
@@ -643,6 +727,11 @@ def plist_text(python: str, script: Path, h: Path, interval: int, path_env: str)
 """
 
 
+def limit_text(cfg: dict) -> str:
+    limit = cfg["limits"]["daily_reviews"]
+    return "회 (하루 상한 없음)" if limit is None else f"/{limit}회"
+
+
 def cmd_init(args) -> int:
     h = home()
     (h / "bin").mkdir(parents=True, exist_ok=True)
@@ -659,6 +748,11 @@ def cmd_init(args) -> int:
     claude = shutil.which(merge(DEFAULT_CONFIG, cfg)["review"]["claude_bin"])
     if claude and cfg.get("review", {}).get("claude_bin", "claude") == "claude":
         cfg.setdefault("review", {})["claude_bin"] = claude
+    try:
+        check_limits(merge(DEFAULT_CONFIG, cfg))
+    except ValueError as e:
+        print(f"설정 오류: {e} ({cfg_path})", file=sys.stderr)
+        return 2
     write_json_atomic(cfg_path, cfg)
     script = h / "bin" / "auto_review.py"
     shutil.copy2(Path(__file__).resolve(), script)
@@ -668,6 +762,8 @@ def cmd_init(args) -> int:
     plist = h / f"{LABEL}.plist"
     plist.write_text(plist_text(sys.executable, script, h, interval, path_env), encoding="utf-8")
     print(f"설정   : {cfg_path} ({'새로 만듦' if created else '갱신'}) — 대상 저장소 {len(cfg['repos'])}개")
+    limit = merge(DEFAULT_CONFIG, cfg)["limits"]["daily_reviews"]
+    print("하루 상한: " + ("없음" if limit is None else f"{limit}회 — 없애려면 설정의 limits.daily_reviews를 null로 바꾸세요"))
     print(f"스크립트: {script}")
     print(f"plist  : {plist} (등록하지 않았습니다)")
     print(f"claude : {claude or '찾지 못함 — 설정의 review.claude_bin에 절대 경로를 적으세요'}")
@@ -684,14 +780,21 @@ def cmd_status(args) -> int:
     if not cfg_path.exists():
         print(f"설정 파일이 없습니다: {cfg_path} — `init`을 먼저 실행하세요")
         return 0
-    cfg = load_config(cfg_path)
+    try:
+        cfg = load_config(cfg_path)
+    except ValueError as e:  # JSON 형식 오류 포함
+        print(f"설정 오류: {e} ({cfg_path}) — 고칠 때까지 리뷰하지 않습니다")
+        return 2
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     loaded = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"],
                             capture_output=True).returncode == 0
     d = state.get("daily", {})
     print(f"launchd : {'등록됨' if loaded else '등록 안 됨'} ({LABEL}), 주기 {cfg['interval_sec']}초")
     print(f"오늘    : 리뷰 {d.get('count', 0) if d.get('date') == dt.datetime.now().strftime('%Y-%m-%d') else 0}"
-          f"/{cfg['limits']['daily_reviews']}회")
+          f"{limit_text(cfg)}")
+    until = (state.get("pause") or {}).get("until")
+    if until and now() < parse_iso(until):
+        print(f"쉬는 중 : {until}까지 (Claude 사용량 한도·로그인 확인, 바로 하려면 run --now)")
     for repo in cfg["repos"]:
         rs = state.get("repos", {}).get(repo)
         if not rs:
@@ -725,7 +828,7 @@ def cmd_reset(args) -> int:
     if not ps:
         print(f"{repo}#{n}: 처리 기록이 없습니다")
         return 0
-    for k in ("reviewed", "reviewed_head", "attempts", "gave_up"):
+    for k in ("reviewed", "reviewed_head", "attempts", "gave_up", "unavailable"):
         ps.pop(k, None)
     write_json_atomic(state_path, state)
     print(f"{repo}#{n}: 처리 기록을 지웠습니다 — 다음 조회 때 첫 리뷰 대상으로 다시 판정합니다")
@@ -744,6 +847,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run", help="한 번 조회하고 대기열을 처리 (launchd가 부름)")
     p.add_argument("--dry-run", action="store_true", help="기록·반응·답글·리뷰 없이 판정만 출력")
+    p.add_argument("--now", action="store_true", help="Claude를 쓸 수 없어 쉬는 중이어도 바로 처리")
     p.add_argument("--since", type=since_arg,
                    help="처음 보는 저장소의 기준 시각(UTC, 예: 2026-12-15T00:00:00Z). 기본은 지금")
     p.set_defaults(fn=cmd_run)

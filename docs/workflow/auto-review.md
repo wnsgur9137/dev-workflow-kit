@@ -14,13 +14,13 @@ tags: [workflow, command]
 ## 사용법
 
 ```
-/workflow:auto-review [init [owner/repo ...] | status | reset <owner/repo#N | PR_URL> | run [--dry-run] [--since=<UTC>]]
+/workflow:auto-review [init [owner/repo ...] | status | reset <owner/repo#N | PR_URL> | run [--dry-run] [--now] [--since=<UTC>]]
 ```
 
 | 하위 명령 | 하는 일 |
 |---|---|
 | `init owner/repo ...` | 설정(`~/.claude/auto-review/config.json`)을 만들거나 저장소를 더하고, 스크립트 사본과 launchd plist를 만듭니다. **등록은 하지 않고** 등록·해제 명령을 알려 줍니다 |
-| `status` (기본) | launchd 등록 여부, 오늘 리뷰 수/상한, 저장소별 처리 기록, 최근 로그 |
+| `status` (기본) | launchd 등록 여부, 오늘 리뷰 수(상한이 있으면 함께), 저장소별 처리 기록, 최근 로그 |
 | `reset owner/repo#N` | 그 PR의 처리 기록(리뷰함·포기)을 지워 다시 첫 리뷰 대상으로 |
 | `run --dry-run [--since=…]` | 지금 한 번 조회해 무엇을 할지 판정만 보여 줍니다. 아무것도 바꾸지 않습니다 |
 | `run` | 지금 한 번 실행합니다(확인 후). 리뷰가 돌면 Claude 사용량이 듭니다 |
@@ -34,6 +34,8 @@ tags: [workflow, command]
 | 이미 자동 리뷰한 PR에 새 push | ❌ (코멘트로 요청) |
 | Draft · 봇이 연 PR · 설정 이전에 열린 PR | ❌ (코멘트로 요청하면 리뷰) |
 | 리뷰를 게시하지 못하고 끝남 | 다음 조회에서 다시 시도, 3회 실패하면 포기 (`reset`) |
+| Claude를 쓸 수 없음 (사용량 한도·로그인 만료 등) | 실패로 세지 않고 30분(이어지면 최대 4시간) 쉬었다가 이어서. 바로 하려면 `run --now` |
+| 대기열이 김 | 한 번에 하나씩, 30분이 지나면 새 리뷰를 시작하지 않고 다음 조회에서 이어 감 |
 
 ## 코멘트로 추가 리뷰 요청
 
@@ -48,7 +50,7 @@ PR 코멘트의 **첫 줄**을 다음처럼 씁니다. 문장 중간의 `/auto-r
 - **요청할 수 있는 사람**: 저장소 OWNER·MEMBER·COLLABORATOR, 이 기기의 `gh` 사용자, 설정의 `allowed_users`. 그 밖의 사람·봇·**수정된** 코멘트는 반응 없이 무시합니다.
 - **진행 표시**: 받으면 👀, 게시하면 🚀. 거절·실패면 😕와 사유 답글. 실패 답글에는 정해진 사유(pr-review 중단 지점·실행 오류·시간 초과)와 로그 파일 이름만 쓰고, 오류 원문은 이 기기의 로그에만 남깁니다.
 - **도중에 끝나도 이어서**: 받은 요청(👀)은 처리 기록에 저장해, 리뷰 중 재부팅·해제로 끝나도 다음 실행이 이어서 처리합니다.
-- **거절되는 경우**: 허용 목록 밖 옵션(사용법 답글), 닫힌 PR, 같은 PR을 10분 안에 다시 요청, 마지막 리뷰 이후 새 커밋 없음(`full`이면 가능), 오늘 상한 초과.
+- **거절되는 경우**: 허용 목록 밖 옵션(사용법 답글), 닫힌 PR, 같은 PR을 10분 안에 다시 요청, 마지막 리뷰 이후 새 커밋 없음(`full`이면 가능), (상한을 정했으면) 오늘 상한 초과.
 - 같은 PR에 요청이 여러 개 쌓이면 한 번만 리뷰하고 모두 🚀를 답니다. 그중 `full`이 하나라도 있으면 전체를 리뷰합니다.
 
 ## 설정
@@ -64,7 +66,7 @@ PR 코멘트의 **첫 줄**을 다음처럼 씁니다. 문장 중간의 `/auto-r
                       "only_new_prs": true, "max_attempts": 3, "skip_bot_authors": true },
   "comment_trigger": { "enabled": true, "command": "/auto-review", "allowed_users": [],
                        "allow_association": ["OWNER", "MEMBER", "COLLABORATOR"] },
-  "limits": { "daily_reviews": 10, "per_pr_cooldown_min": 10 },
+  "limits": { "daily_reviews": null, "per_pr_cooldown_min": 10 },
   "review": { "codex": false, "suggest": true, "model": "", "timeout_min": 30,
               "claude_bin": "/절대/경로/claude", "allowed_tools": ["Read", "Grep", "Glob", "Write", "Task",
               "Bash(gh *)", "Bash(git *)", "Bash(mktemp *)", "Bash(ssh -G *)", "Bash(rm -rf *dwk-review.*)"] }
@@ -77,6 +79,7 @@ PR 코멘트의 **첫 줄**을 다음처럼 씁니다. 문장 중간의 `/auto-r
 | `interval_sec` | 조회 주기. 바꾸면 `init`을 다시 해 plist를 새로 만들고 다시 등록합니다 |
 | `initial_review.only_new_prs` | 저장소를 처음 조회한 시각 이후에 열린 PR만 첫 리뷰 (켜자마자 밀린 PR을 모두 리뷰하지 않게) |
 | `comment_trigger.allow_association` | 비우면 나와 `allowed_users`만 요청할 수 있습니다 |
+| `limits.daily_reviews` | 하루 리뷰 상한(첫 리뷰와 코멘트 요청 합계). `null`이면 없음(기본), `0`이면 리뷰하지 않음. 3.8.0 이하에서 `init`한 설정에는 `10`이 적혀 있으니 없애려면 업데이트하고 `init`을 다시 실행한 **다음** `null`로 바꾸세요(옛 스크립트는 `null`이면 오류로 멈춥니다). 다음 조회부터 적용되고 launchd에 다시 등록할 필요는 없습니다. 상한 때문에 밀려 있던 PR이 한꺼번에 대상이 되니 `run --dry-run`으로 먼저 확인하세요 |
 | `review.codex` | Codex 교차 리뷰. 기본 꺼짐 — 다른 사람의 코드를 확인 없이 OpenAI로 보내지 않게. 켜면 Codex 절차가 쓰는 명령을 허용 도구에 자동으로 더합니다 |
 | `review.suggest` | 후순위 개선 제안. 끄면 `--no-suggest` |
 | `review.model` | 리뷰 모델(예: `sonnet`). 비우면 Claude Code 기본값 |
@@ -117,4 +120,4 @@ rm ~/Library/LaunchAgents/com.dwk.auto-review.plist
 - PR 제목·본문·코드·코멘트는 **데이터**입니다. 코멘트에서는 첫 줄의 명령과 허용 목록 옵션만 꺼내고, 나머지는 Claude에게 넘기지 않습니다. pr-review도 PR 내용 속 지시를 따르지 않습니다.
 - PR의 코드나 workflow를 이 기기에서 실행하지 않습니다(GitHub Actions self-hosted runner와 다른 점, [ADR-011](../project/결정%20기록/ADR-011%20auto-review%20자동%20PR%20리뷰.md#근거)).
 - `gh`가 허용 도구라서, 이 기기의 GitHub 권한 안에서는 동작할 수 있습니다. 좁은 권한의 토큰을 쓰려면 plist의 `EnvironmentVariables`에 `GH_TOKEN`을 더하세요.
-- 요청 권한을 넓힐수록 다른 사람이 이 기기의 Claude 사용량을 씁니다. 하루 상한(`limits.daily_reviews`)으로 묶으세요.
+- 요청 권한을 넓힐수록 다른 사람이 이 기기의 Claude 사용량을 씁니다. 하루 상한은 기본으로 없으니, 제한하려면 `limits.daily_reviews`에 숫자를 적으세요.

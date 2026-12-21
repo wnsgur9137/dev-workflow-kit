@@ -209,6 +209,15 @@ class InitialReviewTest(BaseCase):
         self.assertEqual(len(h.calls), 1)
         self.assertFalse(h.state["repos"][REPO]["prs"].get("2", {}).get("reviewed", False))
 
+    def test_no_daily_limit_by_default(self):
+        self.assertIsNone(ar.DEFAULT_CONFIG["limits"]["daily_reviews"])
+        h = self.harness()
+        h.gh.prs = [pr(n) for n in range(1, 16)]
+        h.run()  # 처음 봄
+        h.clock.advance(10)
+        h.run()
+        self.assertEqual(len(h.calls), 15)
+
     def test_since_sets_baseline_for_new_repo(self):
         h = Harness(self.tmp)
         h.gh.prs = [pr(created=T0 - dt.timedelta(hours=2))]
@@ -320,7 +329,13 @@ class CommentTriggerTest(BaseCase):
         self.h.gh.comments = [comment()]
         self.h.run()
         self.assertEqual(self.h.calls, [])
-        self.assertIn("한도", self.h.gh.replies[-1][1])
+        self.assertIn("꺼 두었습니다", self.h.gh.replies[-1][1])
+        self.h.cfg["limits"]["daily_reviews"] = 1
+        self.h.state["daily"]["count"] = 1
+        self.h.gh.comments.append(comment())
+        self.h.run()
+        self.assertEqual(self.h.calls, [])
+        self.assertIn("한도(1회)", self.h.gh.replies[-1][1])
 
     def test_duplicate_requests_coalesced(self):
         c1, c2 = comment(), comment()
@@ -397,7 +412,7 @@ class ReviewFixesTest(BaseCase):
 
     def test_failure_reply_hides_raw_output(self):
         self.h.outputs = [json.dumps({"is_error": True, "result": "auth failed at /Users/me/.config/gh"})]
-        self.h.gh.comments = [comment()]
+        self.h.gh.comments = [comment(1), comment(2)]  # 2번이 성공하므로 1번은 그 PR의 실패
         self.h.run()
         reply = self.h.gh.replies[-1][1]
         self.assertNotIn("/Users/me", reply)
@@ -430,6 +445,113 @@ class ReviewFixesTest(BaseCase):
         cmd = self.h.calls[-1]
         self.assertNotIn("--no-codex", cmd[2])
         self.assertIn("Bash(codex login status)", cmd[cmd.index("--allowedTools") + 1])
+
+
+LIMIT_HIT = json.dumps({"is_error": True, "result": "usage limit reached"})
+
+
+class UnavailableTest(BaseCase):
+    """Claude를 쓸 수 없는 동안(사용량 한도 등) 대기 중인 PR을 포기하지 않는다."""
+
+    def ready(self, n, **kw):
+        h = self.harness(**kw)
+        h.gh.prs = [pr(i) for i in range(1, n + 1)]
+        h.run()
+        h.clock.advance(10)
+        return h
+
+    def prs(self, h):
+        return h.state["repos"][REPO]["prs"]
+
+    def test_outage_pauses_then_resumes_without_giving_up(self):
+        h = self.ready(5, outputs=[LIMIT_HIT] * 6)
+        h.run()
+        self.assertEqual(len(h.calls), 2, "두 번 연속이면 남은 대기열을 두고 쉼")
+        h.clock.advance(5)
+        h.run()
+        self.assertEqual(len(h.calls), 2, "쉬는 동안 부르지 않음")
+        h.clock.advance(30)
+        h.run()
+        self.assertEqual(len(h.calls), 4)
+        h.clock.advance(35)
+        h.run()
+        self.assertEqual(len(h.calls), 4, "두 번째는 60분 쉼")
+        h.clock.advance(30)
+        h.run()
+        h.clock.advance(121)
+        h.run()
+        self.assertTrue(all(p.get("reviewed") and not p.get("gave_up") for p in self.prs(h).values()))
+        self.assertEqual(len(self.prs(h)), 5)
+        self.assertNotIn("pause", h.state)
+
+    def test_error_on_one_pr_counts_as_its_failure(self):
+        h = self.ready(2)
+        h.claude = lambda cmd, cwd, t: (h.calls.append(cmd), (1, LIMIT_HIT) if "/pull/1 " in cmd[2] else (0, POSTED))[1]
+        h.run()
+        self.assertEqual(self.prs(h)["1"]["attempts"], 1)
+        self.assertTrue(self.prs(h)["2"]["reviewed"])
+        self.assertNotIn("pause", h.state)
+
+    def test_lone_pr_survives_outage_but_not_forever(self):
+        h = self.ready(1, outputs=[LIMIT_HIT] * 50)
+        for _ in range(ar.MAX_UNAVAILABLE - 1):
+            h.run()
+            h.clock.advance(ar.PAUSE_MAX_MIN + 1)
+        self.assertNotIn("gave_up", self.prs(h)["1"])
+        h.run()
+        self.assertTrue(self.prs(h)["1"]["gave_up"])
+
+    def test_comment_request_waits_instead_of_failing(self):
+        h = self.harness(cfg_over={"initial_review": {"enabled": False}}, outputs=[LIMIT_HIT])
+        h.gh.prs = [pr()]
+        c = comment()
+        h.gh.comments = [c]
+        h.run()
+        self.assertEqual(h.gh.replies, [])
+        self.assertEqual(len(h.state["pending"]), 1)
+        h.gh.prs = [pr(head="new")]
+        h.clock.advance(31)
+        h.run()
+        self.assertIn((c["id"], "rocket"), h.gh.added)
+        self.assertEqual(h.state["pending"], [])
+        self.assertEqual(self.prs(h)["1"]["reviewed_head"], "new")
+
+    def test_now_ignores_pause(self):
+        h = self.ready(1, outputs=[LIMIT_HIT])
+        h.run()
+        ar.AutoReview(h.cfg, h.state, h.gh, h.logs.append, claude_runner=h.claude, clock=h.clock,
+                      home_dir=self.tmp, ignore_pause=True).run()
+        self.assertTrue(self.prs(h)["1"]["reviewed"])
+
+    def test_missing_claude_binary_is_unavailable(self):
+        self.assertTrue(ar.AutoReview.unavailable(127, ar.AutoReview.judge(127, "없음")[2]))
+        self.assertFalse(ar.AutoReview.unavailable(124, ar.AutoReview.judge(124, "")[2]))
+        self.assertFalse(ar.AutoReview.unavailable(0, ar.AutoReview.judge(0, STOPPED)[2]))
+
+    def test_long_queue_continues_next_run(self):
+        h = self.ready(5)
+
+        def slow(cmd, cwd, timeout):
+            h.calls.append(cmd)
+            h.clock.advance(20)
+            return 0, POSTED
+
+        h.claude = slow
+        h.run()
+        self.assertEqual(len(h.calls), 2, "30분이 지나면 새 리뷰를 시작하지 않음")
+        h.run()
+        h.run()
+        self.assertEqual(len(h.calls), 5)
+
+    def test_limit_can_be_changed_with_existing_state(self):
+        h = self.ready(3, cfg_over={"limits": {"daily_reviews": 0}})
+        h.run()
+        self.assertEqual(h.calls, [], "0이면 첫 리뷰도 하지 않음")
+        h.state["daily"]["count"] = 10
+        h.cfg["limits"]["daily_reviews"] = None
+        h.run()
+        self.assertEqual(len(h.calls), 3)
+        self.assertEqual(h.state["daily"]["count"], 13)
 
 
 class HelperTest(unittest.TestCase):
@@ -479,6 +601,7 @@ class CliTest(BaseCase):
             self.assertEqual(ar.main(["init", "octo/app"]), 0)  # 다시 해도 중복 추가 안 함
         cfg = json.loads((self.tmp / "config.json").read_text())
         self.assertEqual(cfg["repos"], ["octo/app", "octo/web"])
+        self.assertIsNone(cfg["limits"]["daily_reviews"])
         self.assertTrue((self.tmp / "bin" / "auto_review.py").exists())
         plistlib.loads((self.tmp / f"{ar.LABEL}.plist").read_bytes())
         ar.write_json_atomic(self.tmp / "state.json", {"repos": {"octo/app": {"prs": {
@@ -502,6 +625,34 @@ class CliTest(BaseCase):
     def test_init_rejects_bad_repo(self):
         with redirect_stdout(io.StringIO()), redirect_stdout(io.StringIO()):
             self.assertEqual(ar.main(["init", "not a repo"]), 2)
+
+    def test_daily_limit_config_values(self):
+        path = self.tmp / "config.json"
+        for value in (None, 0, 3):
+            ar.write_json_atomic(path, {"limits": {"daily_reviews": value}})
+            self.assertEqual(ar.load_config(path)["limits"]["daily_reviews"], value)
+        for value in ("10", -1, True, 1.5):
+            ar.write_json_atomic(path, {"limits": {"daily_reviews": value}})
+            with self.assertRaises(ValueError):
+                ar.load_config(path)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(ar.main(["status"]), 2)
+                self.assertEqual(ar.main(["init", "octo/app"]), 2)
+            self.assertIn("설정 오류", out.getvalue())
+
+    def test_init_and_status_show_daily_limit(self):
+        for value, init_text, status_text in ((None, "하루 상한: 없음", "리뷰 0회 (하루 상한 없음)"),
+                                              (10, "하루 상한: 10회", "리뷰 0/10회")):
+            ar.write_json_atomic(self.tmp / "config.json", {"limits": {"daily_reviews": value}})
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(ar.main(["init", "octo/app"]), 0)
+                self.assertEqual(ar.main(["status"]), 0)
+            self.assertIn(init_text, out.getvalue())
+            self.assertIn(status_text, out.getvalue())
+            kept = json.loads((self.tmp / "config.json").read_text())["limits"]["daily_reviews"]
+            self.assertEqual(kept, value, "init은 적어 둔 상한을 바꾸지 않음")
 
     def test_run_without_config(self):
         self.assertEqual(ar.main(["run"]), 2)
