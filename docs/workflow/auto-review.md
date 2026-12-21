@@ -14,7 +14,7 @@ tags: [workflow, command]
 ## 사용법
 
 ```
-/workflow:auto-review [init [owner/repo ...] | status | reset <owner/repo#N | PR_URL> | run [--dry-run] [--since=<UTC>]]
+/workflow:auto-review [init [owner/repo ...] | status | reset <owner/repo#N | PR_URL> | run [--dry-run] [--now] [--since=<UTC>]]
 ```
 
 | 하위 명령 | 하는 일 |
@@ -34,6 +34,8 @@ tags: [workflow, command]
 | 이미 자동 리뷰한 PR에 새 push | ❌ (코멘트로 요청) |
 | Draft · 봇이 연 PR · 설정 이전에 열린 PR | ❌ (코멘트로 요청하면 리뷰) |
 | 리뷰를 게시하지 못하고 끝남 | 다음 조회에서 다시 시도, 3회 실패하면 포기 (`reset`) |
+| Claude를 쓸 수 없음 (사용량 한도·로그인 만료 등) | 실패로 세지 않고 30분(이어지면 최대 4시간) 쉬었다가 이어서. 바로 하려면 `run --now` |
+| 대기열이 김 | 한 번에 하나씩, 30분이 지나면 새 리뷰를 시작하지 않고 다음 조회에서 이어 감 |
 
 ## 코멘트로 추가 리뷰 요청
 
@@ -77,7 +79,7 @@ PR 코멘트의 **첫 줄**을 다음처럼 씁니다. 문장 중간의 `/auto-r
 | `interval_sec` | 조회 주기. 바꾸면 `init`을 다시 해 plist를 새로 만들고 다시 등록합니다 |
 | `initial_review.only_new_prs` | 저장소를 처음 조회한 시각 이후에 열린 PR만 첫 리뷰 (켜자마자 밀린 PR을 모두 리뷰하지 않게) |
 | `comment_trigger.allow_association` | 비우면 나와 `allowed_users`만 요청할 수 있습니다 |
-| `limits.daily_reviews` | 하루 리뷰 상한(첫 리뷰와 코멘트 요청 합계). `null`이면 없음(기본), `0`이면 리뷰하지 않음. 3.8.0 이하에서 `init`한 설정에는 `10`이 적혀 있으니 없애려면 업데이트하고 `init`을 다시 실행한 **다음** `null`로 바꾸세요(옛 스크립트는 `null`이면 오류로 멈춥니다). 다음 조회부터 적용되고 launchd에 다시 등록할 필요는 없습니다 |
+| `limits.daily_reviews` | 하루 리뷰 상한(첫 리뷰와 코멘트 요청 합계). `null`이면 없음(기본), `0`이면 리뷰하지 않음. 3.8.0 이하에서 `init`한 설정에는 `10`이 적혀 있으니 없애려면 업데이트하고 `init`을 다시 실행한 **다음** `null`로 바꾸세요(옛 스크립트는 `null`이면 오류로 멈춥니다). 다음 조회부터 적용되고 launchd에 다시 등록할 필요는 없습니다. 상한 때문에 밀려 있던 PR이 한꺼번에 대상이 되니 `run --dry-run`으로 먼저 확인하세요 |
 | `review.codex` | Codex 교차 리뷰. 기본 꺼짐 — 다른 사람의 코드를 확인 없이 OpenAI로 보내지 않게. 켜면 Codex 절차가 쓰는 명령을 허용 도구에 자동으로 더합니다 |
 | `review.suggest` | 후순위 개선 제안. 끄면 `--no-suggest` |
 | `review.model` | 리뷰 모델(예: `sonnet`). 비우면 Claude Code 기본값 |
