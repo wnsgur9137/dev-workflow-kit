@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [3.8.5] - 2026-12-22
+
+> [!IMPORTANT]
+> `auto-review`를 쓰는 기기는 업데이트한 뒤 `/workflow:auto-review init`을 다시 실행하세요.
+
+### 추가
+- `auto-review`: 리뷰하는 동안 PR 설명에 👀 반응을 달아 다른 사람이 리뷰 중임을 알 수 있습니다. 끝나면 성공·실패와 관계없이 지우고, 도중에 기기가 꺼져 남은 것은 다음 실행이 지웁니다.
+
 ## [3.8.4] - 2026-12-22
 
 > [!IMPORTANT]
@@ -204,7 +212,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.4...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.5...HEAD
+[3.8.5]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.5
 [3.8.4]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.4
 [3.8.3]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.3
 [3.8.2]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.2

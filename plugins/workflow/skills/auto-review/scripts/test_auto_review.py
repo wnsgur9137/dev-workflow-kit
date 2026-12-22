@@ -47,6 +47,8 @@ class FakeGitHub:
 
         self.closed: set[int] = set()
         self.pull_error = False
+        self.marked: dict[int, int] = {}  # PR 설명의 👀
+        self.mark_error = False
 
     def me(self):
         return "me"
@@ -75,6 +77,22 @@ class FakeGitHub:
 
     def delete_reaction(self, repo, cid, rid):
         self.deleted.append((cid, rid))
+
+    def add_pr_reaction(self, repo, n, content):
+        if self.mark_error:
+            raise ar.GhError("gh api: HTTP 403")
+        if n in self.marked:
+            return None
+        self.next_reaction += 1
+        self.marked[n] = self.next_reaction
+        return self.next_reaction
+
+    def delete_pr_reaction(self, repo, n, rid):
+        if self.mark_error:
+            raise ar.GhError("gh api: HTTP 502")
+        if self.marked.get(n) != rid:
+            raise ar.GhError("gh api: HTTP 404")
+        del self.marked[n]
 
     def reply(self, repo, number, body):
         self.replies.append((number, body))
@@ -630,6 +648,80 @@ class RecheckBeforeReviewTest(BaseCase):
                     gh.pull(REPO, 1, strict=strict)
             else:
                 self.assertIsNone(gh.pull(REPO, 1, strict=strict))
+
+
+class ReviewingMarkTest(BaseCase):
+    """리뷰하는 동안만 PR 설명에 👀를 단다."""
+
+    def ready(self, during=None, outputs=None):
+        h = self.harness(outputs=outputs)
+        h.gh.prs = [pr()]
+        h.run()
+        h.clock.advance(10)
+        h.seen = []
+        plain = h.claude
+
+        def claude(cmd, cwd, timeout):
+            h.seen.append(dict(h.gh.marked))
+            if during:
+                during(h)
+            return plain(cmd, cwd, timeout)
+
+        h.claude = claude
+        return h
+
+    def test_marked_only_while_reviewing(self):
+        for outputs in ([POSTED], [STOPPED], [LIMIT_HIT]):
+            h = self.ready(outputs=outputs)
+            self.assertEqual(h.gh.marked, {}, "기다리는 동안에는 달지 않음")
+            h.run()
+            self.assertEqual([list(s) for s in h.seen], [[1]])
+            self.assertEqual((h.gh.marked, h.state["marks"]), ({}, []))
+
+    def test_dry_run_does_not_mark(self):
+        h = self.ready()
+        h.state["marks"] = [{"repo": REPO, "number": 1, "id": 5}]
+        h.gh.marked = {1: 5}
+        h.run(dry_run=True)
+        self.assertEqual(h.gh.marked, {1: 5})
+
+    def test_own_existing_reaction_is_kept(self):
+        h = self.ready()
+        h.gh.marked = {1: 7}
+        h.run()
+        self.assertEqual((len(h.calls), h.gh.marked), (1, {1: 7}))
+
+    def test_mark_failure_does_not_stop_review(self):
+        h = self.ready()
+        h.gh.mark_error = True
+        h.run()
+        self.assertEqual(len(h.calls), 1)
+        self.assertTrue(h.state["repos"][REPO]["prs"]["1"]["reviewed"])
+
+    def test_left_mark_cleared_by_next_run(self):
+        h = self.ready(during=lambda h: setattr(h.gh, "mark_error", True))
+        h.run()
+        saved = json.loads((self.tmp / "state.json").read_text())
+        self.assertEqual(len(saved["marks"]), 1, "지우지 못한 표시는 기록에 남음")
+        h.gh.mark_error = False
+        h.run()
+        self.assertEqual((h.gh.marked, h.state["marks"]), ({}, []))
+
+    def test_mark_saved_before_review_and_404_dropped(self):
+        def during(h):
+            h.saved = json.loads((self.tmp / "state.json").read_text())["marks"]
+            h.gh.marked.clear()  # 사람이 먼저 지움
+
+        h = self.ready(during=during)
+        h.run()
+        self.assertEqual(len(h.saved), 1)
+        self.assertEqual(h.state["marks"], [])
+
+    def test_only_new_reaction_returns_id(self):
+        gh = ar.GitHub()
+        for status, want in (("201 Created", 42), ("200 OK", None)):
+            gh._run = lambda args, s=status: f"HTTP/2.0 {s}\r\nContent-Type: application/json\r\n\r\n42\n"
+            self.assertEqual(gh.add_pr_reaction(REPO, 1, "eyes"), want)
 
 
 class SkipBaseBranchTest(BaseCase):
