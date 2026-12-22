@@ -227,6 +227,16 @@ class GitHub:
         self._run(["api", "-X", "DELETE",
                    f"repos/{repo}/issues/comments/{comment_id}/reactions/{reaction_id}"])
 
+    def add_pr_reaction(self, repo: str, number: int, content: str) -> int | None:
+        """PR 설명에 반응을 단다. 새로 달았으면 반응 ID, 이 계정이 이미 달아 둔 것이면 None."""
+        out = self._run(["api", "-i", "-X", "POST", f"repos/{repo}/issues/{number}/reactions",
+                         "-f", f"content={content}", "--jq", ".id"])
+        lines = out.split()
+        return int(lines[-1]) if len(lines) > 1 and lines[1] == "201" and lines[-1].isdigit() else None
+
+    def delete_pr_reaction(self, repo: str, number: int, reaction_id: int) -> None:
+        self._run(["api", "-X", "DELETE", f"repos/{repo}/issues/{number}/reactions/{reaction_id}"])
+
     def reply(self, repo: str, number: int, body: str) -> None:
         self._run(["api", "-X", "POST", f"repos/{repo}/issues/{number}/comments", "-f", f"body={body}"])
 
@@ -440,6 +450,7 @@ class AutoReview:
             self.log("설정에 repos가 비어 있습니다 — 할 일 없음")
             return
         self.me = self.gh.me()
+        self.clear_marks()  # 지난 실행이 리뷰 도중 끝나 남은 👀
         # 지난 실행이 처리하지 못하고 끝난 코멘트 요청(👀만 달린 것)을 먼저 이어서 처리한다
         pending: dict[str, dict] = {pkey(j): j for j in self.state.get("pending", [])}
         if pending:
@@ -551,10 +562,12 @@ class AutoReview:
         tmp = self.make_tmp()
         self.log(f"{tag}: 리뷰 시작 (cwd={cwd})")
         try:
+            self.mark_reviewing(repo, n)
             cmd = self.claude_command(job, tmp)
             code, out = self.claude_runner(cmd, cwd, self.cfg["review"]["timeout_min"] * 60)
         finally:
             self.remove_tmp(tmp, cwd)
+            self.clear_marks()
         ok, summary, public = self.judge(code, out)
         logname = self.save_run(job, cmd, code, out)
         if not ok:
@@ -678,6 +691,36 @@ class AutoReview:
         return name
 
     # -------- GitHub 표시
+    def mark_reviewing(self, repo: str, number: int) -> None:
+        """PR 설명에 👀를 달아 리뷰 중임을 알린다. 달지 못해도 리뷰는 한다.
+
+        도중에 끝나도 다음 실행이 지울 수 있게 처리 기록에 바로 저장한다.
+        """
+        try:
+            rid = self.gh.add_pr_reaction(repo, number, "eyes")
+        except GhError as e:
+            self.log(f"[{repo}#{number}] 리뷰 중 표시(👀) 실패: {e}")
+            return
+        if rid:  # 이 계정으로 사람이 미리 달아 둔 👀는 지우지 않는다
+            self.state.setdefault("marks", []).append({"repo": repo, "number": number, "id": rid})
+            self.save()
+
+    def clear_marks(self) -> None:
+        """리뷰 중 표시를 지운다. 지우지 못한 것은 남겨 다음에 다시 한다."""
+        marks = self.state.get("marks")
+        if not marks or self.dry_run:
+            return
+        left = []
+        for m in marks:
+            try:
+                self.gh.delete_pr_reaction(m["repo"], m["number"], m["id"])
+            except GhError as e:
+                if "HTTP 404" not in str(e):  # 404면 이미 지워짐
+                    self.log(f"[{m['repo']}#{m['number']}] 리뷰 중 표시(👀) 삭제 실패 — 다음에 다시: {e}")
+                    left.append(m)
+        self.state["marks"] = left
+        self.save()
+
     def react(self, repo: str, comment_id: int, content: str) -> int | None:
         if self.dry_run:
             return None

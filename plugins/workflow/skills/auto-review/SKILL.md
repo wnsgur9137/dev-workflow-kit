@@ -24,6 +24,7 @@ allowed-tools: Bash, Read, Edit, AskUserQuestion
 | **첫 리뷰** | 지정 저장소에 Ready PR이 새로 생기고 push가 `settle_min`(기본 5분) 동안 멈췄을 때. **PR마다 한 번만** | `claude -p "/workflow:pr-review <URL> --unattended …"` |
 | **추가 리뷰** | PR 코멘트 첫 줄이 `/auto-review [full] [옵션]`일 때 (저장소 OWNER·MEMBER·COLLABORATOR, 나, `allowed_users`만) | 같은 명령. `full`이면 `--full`. 진행은 👀 → 🚀, 거절·실패는 😕 + 사유 답글 |
 
+- 리뷰하는 동안 **PR 설명에 👀 반응**을 달고 끝나면(실패해도) 지웁니다. 리뷰 도중 프로세스가 강제로 끝나면 다음 실행이 지웁니다.
 - 조회는 `gh`만 씁니다(Claude 사용량 없음). Claude는 리뷰할 때만 씁니다.
 - 같은 PR 재요청 대기(기본 10분), 하루 리뷰 상한(기본 없음, `limits.daily_reviews`에 숫자를 적으면 첫 리뷰와 코멘트 요청이 나눠 씀), Draft·봇 PR 제외, 정한 브랜치로 병합될 PR 제외(`initial_review.skip_base_branches`, 기본 없음), 설정 이전에 열린 PR 제외.
 - 리뷰는 **이 기기의 `gh` 계정 이름으로** 게시되고, 승인(APPROVE)은 하지 않습니다(pr-review 무인 실행 규칙).
