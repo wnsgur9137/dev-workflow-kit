@@ -43,6 +43,7 @@ PR 번호(`32`, `#32`)만 넘기면 현재 폴더의 GitHub 저장소의 PR로 �
 | `--full` | 이전 리뷰가 있어도 묻지 않고 전체를 다시 리뷰 ([재리뷰 감지](#재리뷰-감지)). [`/auto-review full`](auto-review.md#코멘트로-추가-리뷰-요청) 요청이 넘기는 옵션 |
 | `--no-codex` | [Codex 교차 리뷰](#codex-교차-리뷰)를 끄고 Claude 리뷰만 수행 |
 | `--unattended` | 무인 실행: 확인 없이 게시 후보를 그대로 게시(보류·상한 초과는 넣지 않음). 승인은 하지 않음(`--approve`도 무시), 재리뷰는 증분(`--full`이면 전체). 다른 레포면 저장된 분석이 있으면 참조하고 없으면 분석 없이 diff만으로 리뷰. 닫힌 PR·저장소 후보 여럿·게시 직전 head 변경은 중단. [`/pipeline --unattended`](pipeline.md#무인-실행)·[`/auto-review`](auto-review.md)가 넘기는 옵션이며, 없으면 게시 전에 항상 확인함 |
+| `--work-dir=<절대 경로>` | 임시 폴더를 만들지 않고 이 폴더를 씀. [`/auto-review`](auto-review.md)가 넘기는 옵션이며, 이때 리뷰 이력은 쓰지 않음 |
 | `--help` | `/pr-review` 도움말 표시 |
 
 ## 리뷰 프로세스

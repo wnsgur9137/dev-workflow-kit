@@ -30,6 +30,7 @@ Example: /pr-review https://github.com/owner/repo/pull/123
   --commits          커밋 분석(스쿼시·WIP 커밋 등)을 Summary에 추가
   --full             이전 리뷰가 있어도 묻지 않고 전체를 다시 리뷰 (없으면 증분·전체를 묻고, 무인 실행은 증분)
   --no-codex         Codex 교차 리뷰를 끄고 Claude 리뷰만 합니다
+  --work-dir=PATH    임시 폴더를 만들지 않고 이 폴더를 씀 (/auto-review가 넘기는 옵션)
   --unattended       무인 실행: 확인 없이 게시 후보를 게시 (승인은 하지 않음, 위험한 지점은 중단)
                      /pipeline --unattended가 넘기는 옵션. 없으면 게시 전에 항상 확인합니다
   --help             이 도움말을 표시합니다

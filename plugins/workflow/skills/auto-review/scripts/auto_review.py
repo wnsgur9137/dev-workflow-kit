@@ -101,6 +101,11 @@ def home() -> Path:
     return Path(os.environ.get("AUTO_REVIEW_HOME", Path.home() / ".claude" / "auto-review"))
 
 
+def cache_home() -> Path:
+    """리뷰를 돌리는 폴더. ~/.claude 아래는 Claude Code가 쓰기를 막으므로 그 밖에 둔다."""
+    return Path(os.environ.get("AUTO_REVIEW_CACHE", Path.home() / "Library" / "Caches" / "dwk-auto-review"))
+
+
 def merge(base: dict, over: dict) -> dict:
     """기본값 위에 덮어쓴 새 dict. 기본값(DEFAULT_CONFIG)은 바꾸지 않는다."""
     out = copy.deepcopy(base)
@@ -249,6 +254,7 @@ class AutoReview:
         self.since, self.ignore_pause = since, ignore_pause
         self.dry_run, self.claude_runner, self.clock = dry_run, claude_runner, clock
         self.home = home_dir or home()
+        self.cache = home_dir / "cache" if home_dir else cache_home()
         self.me = ""
 
     # -------- 상태
@@ -500,17 +506,23 @@ class AutoReview:
             else:
                 self.log(f"{tag}: 하루 한도({limit}회) — 미룸")
             return "skipped", "", ""
-        cmd = self.claude_command(job)
         if self.dry_run:
-            self.log(f"{tag}: (dry-run) 실행하지 않음: {' '.join(cmd[:3])}")
+            self.log(f"{tag}: (dry-run) 실행하지 않음: {' '.join(self.claude_command(job)[:3])}")
             return "skipped", "", ""
         cwd = self.work_dir(repo)
+        tmp = self.make_tmp()
         self.log(f"{tag}: 리뷰 시작 (cwd={cwd})")
-        code, out = self.claude_runner(cmd, cwd, self.cfg["review"]["timeout_min"] * 60)
+        try:
+            cmd = self.claude_command(job, tmp)
+            code, out = self.claude_runner(cmd, cwd, self.cfg["review"]["timeout_min"] * 60)
+        finally:
+            self.remove_tmp(tmp, cwd)
         ok, summary, public = self.judge(code, out)
         logname = self.save_run(job, cmd, code, out)
         if not ok:
             self.log(f"{tag}: 실패 — {summary}")
+            for d_ in denials(out):
+                self.log(f"{tag}: 거부된 도구 — {d_}")
             if self.unavailable(code, public):
                 return "unavailable", public, logname
         d["count"] += 1
@@ -545,7 +557,7 @@ class AutoReview:
         """pr-review의 판단이 아니라 claude 자체가 돌지 못한 실패인가 (시간 초과는 아님)."""
         return code == 127 or public.startswith("claude 실행 오류")
 
-    def claude_command(self, job: dict) -> list[str]:
+    def claude_command(self, job: dict, tmp: Path | None = None) -> list[str]:
         rv = self.cfg["review"]
         opts = list(job["options"])
         args = [job["url"], "--unattended"]
@@ -556,12 +568,18 @@ class AutoReview:
             opts.append("--no-codex")
         if not rv["suggest"] and "--no-suggest" not in opts:
             opts.append("--no-suggest")
+        if tmp:
+            opts.append(f"--work-dir={tmp}")
         prompt = "/workflow:pr-review " + " ".join(args + opts)
         tools = list(rv["allowed_tools"]) + ([t for t in CODEX_TOOLS if t not in rv["allowed_tools"]]
                                              if rv["codex"] else [])
+        if tmp:
+            tools.append(f"Edit(/{tmp}/**)")  # `//절대경로`. 셸의 `> 파일`도 이 규칙으로 허용된다
         cmd = [rv["claude_bin"], "-p", prompt, "--output-format", "json",
                "--permission-mode", "dontAsk", "--allowedTools", ",".join(tools),
                "--strict-mcp-config", "--no-session-persistence"]
+        if tmp:
+            cmd += ["--add-dir", str(tmp)]
         if rv["model"]:
             cmd += ["--model", rv["model"]]
         return cmd
@@ -570,9 +588,21 @@ class AutoReview:
         d = self.cfg["repo_dirs"].get(repo)
         if d and Path(d).expanduser().is_dir():
             return Path(d).expanduser()
-        w = self.home / "work"
+        w = self.cache / "work"
         w.mkdir(parents=True, exist_ok=True)
         return w
+
+    def make_tmp(self) -> Path:
+        self.cache.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix="dwk-review.", dir=self.cache)).resolve()
+
+    @staticmethod
+    def remove_tmp(tmp: Path, cwd: Path) -> None:
+        """리뷰가 정리하지 못하고 끝났어도 임시 폴더와 PR head worktree를 남기지 않는다."""
+        if (tmp / "tree").exists():
+            subprocess.run(["git", "-C", str(cwd), "worktree", "remove", "--force", str(tmp / "tree")],
+                           capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
     @staticmethod
     def judge(code: int, out: str) -> tuple[bool, str, str]:
@@ -639,6 +669,19 @@ class AutoReview:
     def save(self) -> None:
         if not self.dry_run:
             write_json_atomic(self.home / "state.json", self.state)
+
+
+def denials(out: str, limit: int = 5) -> list[str]:
+    """claude 결과의 permission_denials를 로컬 로그용 한 줄씩으로 (허용 목록을 고칠 근거)."""
+    try:
+        items = json.loads(out.split("\n[stderr]\n", 1)[0]).get("permission_denials") or []
+        lines = []
+        for d in items[:limit]:
+            given = d.get("tool_input") or {}
+            lines.append(neutralize(f"{d.get('tool_name')}: {given.get('command') or given.get('file_path') or ''}", 200))
+        return lines
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        return []
 
 
 def pkey(job: dict) -> str:

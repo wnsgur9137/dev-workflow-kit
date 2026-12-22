@@ -1,7 +1,7 @@
 ---
 name: pr-review
 description: PR을 플랫폼별 기준으로 코드 리뷰합니다. 결함을 먼저 찾고 개선 제안은 후순위로 덧붙이며, 지적을 검증·선별한 뒤 확인을 받아 GitHub 인라인 코멘트로 게시합니다.
-argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...] [--max-comments=N|all] [--no-suggest] [--max-suggestions=N] [--approve] [--commits] [--full] [--no-codex] [--unattended] [--help]"
+argument-hint: "<PR_URL | PR_NUMBER> [--mode=strict|normal|relaxed] [--focus=항목,...] [--skip=항목,...] [--max-comments=N|all] [--no-suggest] [--max-suggestions=N] [--approve] [--commits] [--full] [--no-codex] [--unattended] [--work-dir=<경로>] [--help]"
 ---
 
 # PR Review Command
@@ -76,6 +76,7 @@ You are a senior code reviewer. 목표는 **결함을 적게, 확실하게** 지
 | `--full` | 변경 없음 | 이전 리뷰가 있어도 묻지 않고 **전체 리뷰** (Step 2.4). 없으면 대화형은 증분·전체를 묻고, 무인 실행은 증분 |
 | `--no-codex` | Codex 지적이 판정에 들어가지 않음 | Step 6·8의 Codex 교차 리뷰를 건너뜀 (Summary에 `생략(--no-codex)`) |
 | `--unattended` | 승인하지 않음: 승인할 수 있는 판정이어도 COMMENT (`--approve`도 무시) | **무인 실행**: 확인 없이 게시 후보를 그대로 게시하고, 그 밖의 확인 지점은 [무인 실행](#무인-실행---unattended) 표대로 처리. `/pipeline --unattended`가 넘기는 옵션이며, 없으면 모든 확인을 그대로 함 |
+| `--work-dir=<절대 경로>` | 변경 없음 | 임시 폴더 `<W>`를 만들지 않고 이 폴더를 씀 (Step 3.1). 부른 쪽(`/auto-review`)이 만들고 지움. 폴더가 없으면 무시하고 새로 만듦 |
 
 `--mode`·`--focus`·`--skip`·`--no-suggest`는 Codex 지적에도 똑같이 적용합니다.
 
@@ -108,6 +109,12 @@ You are a senior code reviewer. 목표는 **결함을 적게, 확실하게** 지
 | Step 10.2: APPROVE·COMMENT 선택 | 항상 **COMMENT**. `--approve`가 있어도 승인하지 않고, 승인할 수 있는 판정이었다는 사실과 보류 수·리뷰하지 못한 파일·범위의 한계를 결과에 적는다 — 승인은 브랜치 보호의 필수 승인을 채우므로 사람이 그 내용을 보고 직접 한다 |
 | Step 10.2.1: 개별 선택 | 해당 없음 |
 | Step 10.3: 게시 직전 head가 바뀜 | **중단** (낡은 줄 번호로 게시하지 않음) |
+
+**명령 형태** — 무인 실행은 허용 목록 밖의 명령이 묻지 않고 거부될 수 있습니다(`claude -p --permission-mode dontAsk`). 거부되지 않는 형태로 씁니다.
+
+- 셸 변수(`$T`·`${TMPDIR}`)·명령 치환·`&`/`wait` 묶음·heredoc을 쓰지 않습니다. 경로와 값은 명령에 그대로 적고, 동시에 할 조회는 도구 호출을 여러 번 보냅니다(Step 4도 묶음 예시 대신 조회마다 따로).
+- 리뷰 본문·JSON은 명령에 붙이지 않습니다. `Write`로 `<W>` 안의 파일에 쓰고 `--input <파일>`·`-F body=@<파일>`로 올립니다.
+- 거부되면 같은 일을 위의 형태로 한 번만 다시 합니다. 그래도 거부되면 다른 우회를 찾지 않고, 게시에 꼭 필요한 단계면 **중단**(사유에 "권한 거부"), 아니면 건너뛰고 Summary의 한계에 적습니다.
 
 - 판정·검증·상한·출처 표식은 대화형 실행과 같습니다. 무인 실행이라고 기준을 낮추거나 보류를 게시하지 않습니다.
 - Summary의 검증 섹션 끝에 `무인 실행(--unattended): 확인 없이 게시`를 적습니다.
@@ -262,10 +269,10 @@ PR 본문에서 이슈 참조를 찾습니다: `Fixes #N`, `Closes #N`, `Resolve
 
 ### 3.1 작업 폴더와 PR head worktree
 
-임시 폴더를 만들고 경로를 기억합니다. 셸 상태는 Bash 호출 사이에 유지되지 않으므로 이후 명령에는 **출력된 경로를 그대로** 씁니다.
+`--work-dir`로 받은 폴더가 있으면 그것을 `<W>`로 쓰고 새로 만들지 않습니다. 없으면 임시 폴더를 만들고 경로를 기억합니다. 셸 상태는 Bash 호출 사이에 유지되지 않으므로 이후 명령에는 **출력된 경로를 그대로** 씁니다.
 
 ```bash
-mktemp -d "${TMPDIR:-/tmp}/dwk-review.XXXXXX"     # 이하 <W>
+mktemp -d "${TMPDIR:-/tmp}/dwk-review.XXXXXX"     # 이하 <W>. 무인 실행은 mktemp -d /tmp/dwk-review.XXXXXX
 ```
 
 **같은 레포인지 판정** — `git remote -v`의 **각** remote의 `owner/repo`를 PR의 `owner/repo`와 비교합니다(fork 구성이면 remote가 여럿입니다). Step 0과 같은 규칙으로 비교합니다: SSH 별칭 호스트도 GitHub로 보고, 대소문자를 무시하고 `.git`을 뗀 뒤 비교합니다. 일치한 remote 이름을 `<remote>`로 기억합니다(`origin`이라고 가정하지 않습니다).
@@ -682,7 +689,7 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 
 ### 12.1 리뷰 이력
 
-`~/.claude/review-history/{owner}/{repo}/pr-review.md`에 덧붙입니다(같은 레포·다른 레포 모두 이 위치. 폴더가 없으면 만듭니다). 게시하지 않고 끝냈어도 기록합니다.
+`~/.claude/review-history/{owner}/{repo}/pr-review.md`에 덧붙입니다(같은 레포·다른 레포 모두 이 위치. 폴더가 없으면 만듭니다). 게시하지 않고 끝냈어도 기록합니다. `--work-dir`를 받았으면(`/auto-review`) 기록하지 않습니다 — `~/.claude` 아래 쓰기가 막힌 실행이고, 처리 기록은 부른 쪽이 남깁니다.
 
 ```
 ## PR #{pr_number} - {pr_title}
@@ -704,5 +711,5 @@ PR에 게시하기 전에 결과를 출력합니다. `${CLAUDE_PLUGIN_ROOT}/temp
 
 ```bash
 git worktree remove --force "<W>/tree"     # worktree를 만들었을 때만
-rm -rf "<W>"
+rm -rf "<W>"                               # --work-dir로 받은 폴더면 지우지 않음
 ```

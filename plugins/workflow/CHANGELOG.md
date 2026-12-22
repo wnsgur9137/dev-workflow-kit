@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [3.8.2] - 2026-12-22
+
+> [!IMPORTANT]
+> `auto-review`를 쓰는 기기는 업데이트한 뒤 `/workflow:auto-review init`을 다시 실행하세요. launchd가 부르는 스크립트 사본이 새 버전으로 바뀝니다.
+
+### 수정
+- `auto-review`: 리뷰를 끝내고도 **권한 거부로 게시하지 못하던 문제**를 고쳤습니다. 자동 리뷰의 권한 방식(`dontAsk`)에서 `~/.claude` 아래 쓰기, 셸 변수가 든 `mktemp`, 본문을 붙인 `gh` 명령이 거부됐습니다. 작업 폴더를 `~/Library/Caches/dwk-auto-review/`로 옮기고, 리뷰마다 임시 폴더를 스크립트가 만들어 넘기고 지웁니다.
+- `pr-review`: 무인 실행에서 거부되지 않는 명령 형태를 정했습니다. Step 4의 보안 경고 조회도 묶음 명령 대신 하나씩 합니다. 거부되면 한 번만 다시 하고 우회를 찾지 않습니다.
+
+### 추가
+- `pr-review`: `--work-dir=<경로>` — 임시 폴더로 쓸 폴더를 받습니다(`auto-review`가 씀). 이때 리뷰 이력(`~/.claude/review-history/`)은 쓰지 않습니다.
+- `auto-review`: 리뷰가 실패하면 거부된 명령을 로그에 적습니다.
+
 ## [3.8.1] - 2026-12-22
 
 ### 변경
@@ -174,7 +187,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.1...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.2...HEAD
+[3.8.2]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.2
 [3.8.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.1
 [3.8.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.0
 [3.7.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.7.0
