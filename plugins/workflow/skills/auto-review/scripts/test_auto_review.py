@@ -80,9 +80,10 @@ class FakeGitHub:
         self.replies.append((number, body))
 
 
-def pr(n=1, head="h1", draft=False, created=T0 + dt.timedelta(minutes=1), bot=False):
+def pr(n=1, head="h1", draft=False, created=T0 + dt.timedelta(minutes=1), bot=False,
+       base="develop"):
     return {"number": n, "url": f"https://github.com/{REPO}/pull/{n}", "isDraft": draft,
-            "headRefOid": head, "createdAt": ar.iso(created),
+            "headRefOid": head, "baseRefName": base, "createdAt": ar.iso(created),
             "author": {"login": "alice", "is_bot": bot}}
 
 
@@ -629,6 +630,52 @@ class RecheckBeforeReviewTest(BaseCase):
                     gh.pull(REPO, 1, strict=strict)
             else:
                 self.assertIsNone(gh.pull(REPO, 1, strict=strict))
+
+
+class SkipBaseBranchTest(BaseCase):
+    def ready(self, skip, prs):
+        h = self.harness(cfg_over={"initial_review": {"skip_base_branches": skip}})
+        h.gh.prs = prs
+        h.run()
+        h.clock.advance(10)
+        return h
+
+    def test_only_excluded_base_is_skipped(self):
+        h = self.ready(["main", "release/*"], [pr(1, base="main"), pr(2, base="develop"),
+                                                pr(3, base="release/1.0"), pr(4, base="main-next")])
+        h.run()
+        self.assertEqual(sorted(c[2].split("/pull/")[1].split()[0] for c in h.calls), ["2", "4"])
+
+    def test_repo_scoped_entry(self):
+        cfg = ar.merge(ar.DEFAULT_CONFIG, {"initial_review": {"skip_base_branches": ["octo/app:main"]}})
+        self.assertTrue(ar.skips_base(cfg, "Octo/App", "main"))
+        self.assertFalse(ar.skips_base(cfg, "octo/web", "main"))
+        self.assertFalse(ar.skips_base(cfg, "octo/app", "develop"))
+        self.assertFalse(ar.skips_base(ar.DEFAULT_CONFIG, "octo/app", "main"), "기본은 제외 없음")
+
+    def test_comment_request_still_reviews(self):
+        h = self.ready(["main"], [pr(base="main")])
+        h.gh.comments = [comment(at=h.clock.t)]
+        h.run()
+        self.assertEqual(len(h.calls), 1)
+
+    def test_retargeted_while_waiting(self):
+        h = self.ready(["main"], [pr(1), pr(2, head="h2")])
+
+        def claude(cmd, cwd, timeout):
+            h.calls.append(cmd)
+            h.gh.prs = [pr(1), pr(2, head="h2", base="main")]
+            return 0, POSTED
+
+        h.claude = claude
+        h.run()
+        self.assertEqual(len(h.calls), 1)
+
+    def test_bad_value_rejected(self):
+        for value in ("main", [1], [""], None):
+            ar.write_json_atomic(self.tmp / "config.json", {"initial_review": {"skip_base_branches": value}})
+            with self.assertRaises(ValueError):
+                ar.load_config(self.tmp / "config.json")
 
 
 class WorkDirTest(BaseCase):

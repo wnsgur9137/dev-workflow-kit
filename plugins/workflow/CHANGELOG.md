@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [3.8.4] - 2026-12-22
+
+> [!IMPORTANT]
+> `auto-review`를 쓰는 기기는 업데이트한 뒤 `/workflow:auto-review init`을 다시 실행하세요.
+
+### 추가
+- `auto-review`: `initial_review.skip_base_branches` — 정한 브랜치로 병합될 PR은 자동 리뷰하지 않습니다. `["main"]`은 모든 저장소, `["owner/app:main"]`은 그 저장소만이고 `release/*` 같은 패턴도 됩니다. 기본은 제외 없음이며, 코멘트 `/auto-review`로 요청하면 리뷰합니다. `status`가 제외한 브랜치를 보여 줍니다.
+
 ## [3.8.3] - 2026-12-22
 
 > [!IMPORTANT]
@@ -196,7 +204,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.3...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.4...HEAD
+[3.8.4]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.4
 [3.8.3]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.3
 [3.8.2]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.2
 [3.8.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.1
