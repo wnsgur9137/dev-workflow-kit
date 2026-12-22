@@ -10,6 +10,7 @@ import io
 import json
 import os
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -552,6 +553,69 @@ class UnavailableTest(BaseCase):
         h.run()
         self.assertEqual(len(h.calls), 3)
         self.assertEqual(h.state["daily"]["count"], 13)
+
+
+class WorkDirTest(BaseCase):
+    """~/.claude 아래는 쓰기가 막히므로 작업·임시 폴더를 밖에 두고 경로를 넘긴다."""
+
+    def test_tmp_dir_passed_and_removed(self):
+        h = self.harness()
+        h.gh.prs = [pr()]
+        h.run()
+        h.clock.advance(10)
+        seen = {}
+
+        def claude(cmd, cwd, timeout):
+            tmp = Path(cmd[cmd.index("--add-dir") + 1])
+            seen.update(tmp=tmp, existed=tmp.is_dir(), cwd=cwd, cmd=cmd)
+            (tmp / "review.json").write_text("{}")
+            return 0, POSTED
+
+        h.claude = claude
+        h.run()
+        self.assertTrue(seen["existed"])
+        self.assertTrue(seen["tmp"].name.startswith("dwk-review."))
+        self.assertIn(f"--work-dir={seen['tmp']}", seen["cmd"][2])
+        self.assertIn(f"Edit(/{seen['tmp']}/**)", seen["cmd"][seen["cmd"].index("--allowedTools") + 1])
+        self.assertFalse(seen["tmp"].exists(), "끝나면 지움")
+
+    def test_tmp_and_worktree_removed_on_crash(self):
+        repo = self.tmp / "clone"
+        run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        h = self.harness(cfg_over={"repo_dirs": {REPO: str(repo)}})
+        h.gh.prs = [pr()]
+        h.run()
+        h.clock.advance(10)
+
+        def claude(cmd, cwd, timeout):
+            run("worktree", "add", "--detach", str(Path(cmd[cmd.index("--add-dir") + 1]) / "tree"), "HEAD")
+            raise KeyboardInterrupt
+
+        h.claude = claude
+        with self.assertRaises(KeyboardInterrupt):
+            h.run()
+        self.assertEqual(len(run("worktree", "list").strip().splitlines()), 1)
+        self.assertEqual(list((self.tmp / "cache").glob("dwk-review.*")), [])
+
+    def test_default_cache_is_outside_claude_dir(self):
+        self.assertNotIn(".claude", ar.cache_home().parts)
+
+    def test_denials_logged(self):
+        out = json.dumps({"is_error": False, "result": "무인 실행: 중단(Step 10.3: 쓰기 거부)", "permission_denials": [
+            {"tool_name": "Bash", "tool_input": {"command": "mktemp -d \"$X\""}},
+            {"tool_name": "Write", "tool_input": {"file_path": "/a/review.json", "content": "비공개"}}]})
+        h = self.harness(outputs=[out])
+        h.gh.prs = [pr()]
+        h.run()
+        h.clock.advance(10)
+        h.run()
+        logs = "\n".join(h.logs)
+        self.assertIn("거부된 도구 — Bash: mktemp", logs)
+        self.assertIn("거부된 도구 — Write: /a/review.json", logs)
+        self.assertNotIn("비공개", logs)
+        self.assertEqual(ar.denials("깨진 출력"), [])
 
 
 class HelperTest(unittest.TestCase):

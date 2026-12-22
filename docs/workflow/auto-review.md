@@ -80,10 +80,10 @@ PR 코멘트의 **첫 줄**을 다음처럼 씁니다. 문장 중간의 `/auto-r
 | `initial_review.only_new_prs` | 저장소를 처음 조회한 시각 이후에 열린 PR만 첫 리뷰 (켜자마자 밀린 PR을 모두 리뷰하지 않게) |
 | `comment_trigger.allow_association` | 비우면 나와 `allowed_users`만 요청할 수 있습니다 |
 | `limits.daily_reviews` | 하루 리뷰 상한(첫 리뷰와 코멘트 요청 합계). `null`이면 없음(기본), `0`이면 리뷰하지 않음. 3.8.0 이하에서 `init`한 설정에는 `10`이 적혀 있으니 없애려면 업데이트하고 `init`을 다시 실행한 **다음** `null`로 바꾸세요(옛 스크립트는 `null`이면 오류로 멈춥니다). 다음 조회부터 적용되고 launchd에 다시 등록할 필요는 없습니다. 상한 때문에 밀려 있던 PR이 한꺼번에 대상이 되니 `run --dry-run`으로 먼저 확인하세요 |
-| `review.codex` | Codex 교차 리뷰. 기본 꺼짐 — 다른 사람의 코드를 확인 없이 OpenAI로 보내지 않게. 켜면 Codex 절차가 쓰는 명령을 허용 도구에 자동으로 더합니다 |
+| `review.codex` | Codex 교차 리뷰. 기본 꺼짐 — 다른 사람의 코드를 확인 없이 OpenAI로 보내지 않게. 켜면 Codex 절차가 쓰는 명령을 허용 도구에 자동으로 더합니다. **지금은 켜도 실행 명령의 종료 코드 기록(`echo $?`)이 권한에서 거부돼 Codex 리뷰가 생략됩니다**(Claude 리뷰는 정상 게시) |
 | `review.suggest` | 후순위 개선 제안. 끄면 `--no-suggest` |
 | `review.model` | 리뷰 모델(예: `sonnet`). 비우면 Claude Code 기본값 |
-| `review.allowed_tools` | `claude -p`에 허용하는 도구. 밖의 도구는 묻지 않고 거부(`--permission-mode dontAsk`) |
+| `review.allowed_tools` | `claude -p`에 허용하는 도구. 밖의 도구는 묻지 않고 거부(`--permission-mode dontAsk`)하고, 리뷰가 실패하면 거부된 명령을 로그에 적습니다. 리뷰마다 만드는 임시 폴더의 쓰기 권한은 자동으로 더합니다 |
 
 다른 저장소는 무인 리뷰가 저장소 분석을 새로 하지 않습니다. 대화형 [`/pr-review`](pr-review.md#외부-레포지토리-분석)로 한 번 분석해 두면(`~/.claude/repo-cache/`) 이후 무인 리뷰도 그 문서를 참조합니다.
 
@@ -113,7 +113,7 @@ rm ~/Library/LaunchAgents/com.dwk.auto-review.plist
 | `~/.claude/auto-review/state.json` | 처리 기록 (저장소별 기준 시각·코멘트 커서, PR별 리뷰함·시도·포기, 이어서 처리할 요청, 오늘 사용량). `reset`은 실행 중이면 끝난 뒤 다시 하라고 안내합니다 |
 | `~/.claude/auto-review/logs/auto-review.log` | 실행 로그 |
 | `~/.claude/auto-review/logs/runs/` | 리뷰마다 `claude -p` 명령과 출력 |
-| `~/.claude/auto-review/work/` | `repo_dirs`가 없을 때 리뷰를 돌리는 빈 폴더 |
+| `~/Library/Caches/dwk-auto-review/` | 리뷰를 돌리는 빈 폴더(`work/`, `repo_dirs`가 없을 때)와 리뷰마다 만들고 지우는 임시 폴더(`dwk-review.*`). `~/.claude` 아래는 Claude Code가 쓰기를 막아 밖에 둡니다 |
 
 ## 보안
 

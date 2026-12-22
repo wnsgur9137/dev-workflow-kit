@@ -1,6 +1,6 @@
 {
   "name": "workflow",
-  "version": "3.8.1",
+  "version": "3.8.2",
   "description": "커밋 → Draft PR → 리뷰 → 반영 → 병합까지의 개발 워크플로 skill (commit, create-pr, pr-review, apply-review, pipeline, orchestrate, auto-review, design-review, analyze-prd, status). Claude Code·Codex 지원, GitHub 작업은 gh CLI",
   "author": {
     "name": "wnsgur9137"
