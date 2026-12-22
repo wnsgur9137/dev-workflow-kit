@@ -46,14 +46,17 @@ class FakeGitHub:
         self.next_reaction = 1000
 
         self.closed: set[int] = set()
+        self.pull_error = False
 
     def me(self):
         return "me"
 
-    def pull(self, repo, n):
+    def pull(self, repo, n, strict=False):
+        if strict and self.pull_error:
+            raise ar.GhError("gh api: HTTP 502")
         if n in self.closed:
             return None
-        return pr(n, head=f"h{n}")
+        return next((p for p in self.prs if p["number"] == n), None) or pr(n, head=f"h{n}")
 
     def open_prs(self, repo):
         return list(self.prs)
@@ -553,6 +556,79 @@ class UnavailableTest(BaseCase):
         h.run()
         self.assertEqual(len(h.calls), 3)
         self.assertEqual(h.state["daily"]["count"], 13)
+
+
+class RecheckBeforeReviewTest(BaseCase):
+    """대기하는 동안 바뀐 PR 상태를 리뷰 직전에 다시 본다."""
+
+    def ready(self):
+        h = self.harness()
+        h.gh.prs = [pr(1), pr(2, head="h2")]
+        h.run()
+        h.clock.advance(10)
+        return h
+
+    def test_pr_merged_while_waiting_is_not_reviewed(self):
+        h = self.ready()
+
+        def claude(cmd, cwd, timeout):
+            h.calls.append(cmd)
+            h.gh.closed.add(2)  # 1번을 리뷰하는 동안 2번이 병합됨
+            return 0, POSTED
+
+        h.claude = claude
+        h.run()
+        self.assertEqual(len(h.calls), 1)
+        self.assertTrue(any("#2" in line and "병합" in line for line in h.logs))
+        self.assertEqual(h.gh.replies, [], "첫 리뷰는 답글 없이 건너뜀")
+        self.assertEqual(h.state["daily"]["count"], 1)
+
+    def test_comment_request_on_merged_pr_gets_reason(self):
+        h = self.ready()
+        c = comment()
+        h.state["pending"] = [{"kind": "comment", "repo": REPO, "number": 1, "comments": [c["id"]], "head": "h1",
+                               "url": f"https://github.com/{REPO}/pull/1", "options": [], "eyes": {}}]
+        h.gh.prs, h.gh.closed = [], {1}
+        h.run()
+        self.assertEqual(h.calls, [])
+        self.assertIn("병합된 PR", h.gh.replies[-1][1])
+        self.assertEqual(h.state["pending"], [])
+
+    def test_lookup_error_defers_and_keeps_request(self):
+        h = self.ready()
+        c = comment(at=h.clock.t)
+        h.gh.comments, h.gh.pull_error = [c], True
+        h.run()
+        self.assertEqual((h.calls, h.gh.replies), ([], []))
+        self.assertEqual(len(h.state["pending"]), 1)
+        h.gh.pull_error = False
+        h.run()
+        self.assertEqual(len(h.calls), 2)
+        self.assertIn((c["id"], "rocket"), h.gh.added)
+
+    def test_new_push_while_waiting_updates_head(self):
+        h = self.ready()
+
+        def claude(cmd, cwd, timeout):
+            h.calls.append(cmd)
+            h.gh.prs = [pr(1), pr(2, head="h2b")]
+            return 0, POSTED
+
+        h.claude = claude
+        h.run()
+        self.assertEqual(h.state["repos"][REPO]["prs"]["2"]["reviewed_head"], "h2b")
+
+    def test_strict_pull_raises_only_on_real_errors(self):
+        gh = ar.GitHub()
+        for msg, strict, raises in (("HTTP 404", True, False), ("HTTP 502", True, True), ("HTTP 502", False, False)):
+            def fail(args, m=msg):
+                raise ar.GhError(m)
+            gh._run = fail
+            if raises:
+                with self.assertRaises(ar.GhError):
+                    gh.pull(REPO, 1, strict=strict)
+            else:
+                self.assertIsNone(gh.pull(REPO, 1, strict=strict))
 
 
 class WorkDirTest(BaseCase):

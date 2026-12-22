@@ -175,13 +175,18 @@ class GitHub:
                          "--json", "number,url,isDraft,headRefOid,createdAt,author"])
         return json.loads(out or "[]")
 
-    def pull(self, repo: str, number: int) -> dict | None:
-        """열린 PR이면 open_prs와 같은 형태, 닫혔거나 없으면 None."""
+    def pull(self, repo: str, number: int, strict: bool = False) -> dict | None:
+        """열린 PR이면 open_prs와 같은 형태, 닫혔거나 없으면 None.
+
+        strict면 조회 실패(네트워크·rate limit 등, 404 제외)를 닫힘으로 보지 않고 GhError로 올린다.
+        """
         try:
             out = self._run(["api", f"repos/{repo}/pulls/{number}", "--jq",
                              "{state, url: .html_url, isDraft: .draft, headRefOid: .head.sha, "
                              "createdAt: .created_at, author: {login: .user.login, is_bot: (.user.type == \"Bot\")}}"])
-        except GhError:
+        except GhError as e:
+            if strict and "HTTP 404" not in str(e):
+                raise
             return None
         pr = json.loads(out)
         if pr.pop("state", "") != "open":
@@ -463,6 +468,8 @@ class AutoReview:
                     return
                 held = (job, public, logname)
                 continue
+            if result == "deferred":  # 코멘트 요청은 pending에 남긴다
+                continue
             if held and result != "skipped":
                 self.fail(*held)
                 self.drop_pending(held[0])
@@ -492,7 +499,7 @@ class AutoReview:
             self.state["pending"] = [j for j in self.state["pending"] if pkey(j) != pkey(job)]
 
     def process(self, job: dict) -> tuple[str, str, str]:
-        """(결과, 공개 사유, 로그 이름). 결과: ok · failed · unavailable(Claude를 쓸 수 없음) · skipped."""
+        """(결과, 공개 사유, 로그 이름). 결과: ok · failed · unavailable(Claude를 쓸 수 없음) · skipped · deferred(다음 조회에서 다시)."""
         repo, n = job["repo"], job["number"]
         tag = f"[{repo}#{n}] {'코멘트 요청' if job['kind'] == 'comment' else '첫 리뷰'}"
         d = self.daily()
@@ -509,6 +516,18 @@ class AutoReview:
         if self.dry_run:
             self.log(f"{tag}: (dry-run) 실행하지 않음: {' '.join(self.claude_command(job)[:3])}")
             return "skipped", "", ""
+        # 대기하는 동안 병합·닫힘·새 push가 있었을 수 있으니 Claude를 부르기 직전에 다시 본다
+        try:
+            pr = self.gh.pull(repo, n, strict=True)
+        except GhError as e:
+            self.log(f"{tag}: PR 상태를 확인하지 못해 다음 조회로 미룸 — {e}")
+            return "deferred", "", ""
+        if pr is None:
+            self.log(f"{tag}: 그사이 병합되었거나 닫힘 — 리뷰하지 않음")
+            if job["kind"] == "comment":
+                self.finish_comments(job, ok=False, reason="닫혔거나 병합된 PR입니다.")
+            return "skipped", "", ""
+        job["head"] = pr["headRefOid"]
         cwd = self.work_dir(repo)
         tmp = self.make_tmp()
         self.log(f"{tag}: 리뷰 시작 (cwd={cwd})")
