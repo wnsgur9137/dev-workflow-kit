@@ -15,6 +15,7 @@ import argparse
 import copy
 import datetime as dt
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -49,6 +50,7 @@ DEFAULT_CONFIG: dict = {
         "only_new_prs": True,
         "max_attempts": 3,
         "skip_bot_authors": True,
+        "skip_base_branches": [],  # 이 브랜치로 병합될 PR은 제외. "main"·"release/*"·"owner/repo:main"
     },
     "comment_trigger": {
         "enabled": True,
@@ -119,11 +121,23 @@ def load_config(path: Path) -> dict:
     bad = [r for r in cfg["repos"] if not REPO_RE.match(r)]
     if bad:
         raise ValueError(f"repos 형식이 owner/repo가 아닙니다: {bad}")
-    check_limits(cfg)
+    check_config(cfg)
     return cfg
 
 
-def check_limits(cfg: dict) -> None:
+def skips_base(cfg: dict, repo: str, base: str) -> bool:
+    """첫 리뷰에서 뺄 base 브랜치인가. `owner/repo:패턴`은 그 저장소에만 적용한다."""
+    for entry in cfg["initial_review"]["skip_base_branches"]:
+        only, sep, pattern = entry.rpartition(":")
+        if (not sep or only.lower() == repo.lower()) and fnmatch.fnmatchcase(base, pattern):
+            return True
+    return False
+
+
+def check_config(cfg: dict) -> None:
+    skip = cfg["initial_review"]["skip_base_branches"]
+    if not isinstance(skip, list) or not all(isinstance(s, str) and s for s in skip):
+        raise ValueError(f'initial_review.skip_base_branches는 ["main"] 같은 문자열 목록이어야 합니다: {skip!r}')
     if not isinstance(cfg["limits"], dict):
         raise ValueError("limits는 객체여야 합니다")
     limit = cfg["limits"]["daily_reviews"]
@@ -172,7 +186,7 @@ class GitHub:
 
     def open_prs(self, repo: str) -> list[dict]:
         out = self._run(["pr", "list", "-R", repo, "--state", "open", "--limit", str(OPEN_PR_LIMIT),
-                         "--json", "number,url,isDraft,headRefOid,createdAt,author"])
+                         "--json", "number,url,isDraft,headRefOid,baseRefName,createdAt,author"])
         return json.loads(out or "[]")
 
     def pull(self, repo: str, number: int, strict: bool = False) -> dict | None:
@@ -182,7 +196,7 @@ class GitHub:
         """
         try:
             out = self._run(["api", f"repos/{repo}/pulls/{number}", "--jq",
-                             "{state, url: .html_url, isDraft: .draft, headRefOid: .head.sha, "
+                             "{state, url: .html_url, isDraft: .draft, headRefOid: .head.sha, baseRefName: .base.ref, "
                              "createdAt: .created_at, author: {login: .user.login, is_bot: (.user.type == \"Bot\")}}"])
         except GhError as e:
             if strict and "HTTP 404" not in str(e):
@@ -331,6 +345,8 @@ class AutoReview:
                 if ir["skip_draft"] and p.get("isDraft"):
                     continue
                 if ir["skip_bot_authors"] and (p.get("author") or {}).get("is_bot"):
+                    continue
+                if skips_base(self.cfg, repo, p["baseRefName"]):
                     continue
                 if ir["only_new_prs"] and parse_iso(p["createdAt"]) < added_at:
                     continue
@@ -526,6 +542,9 @@ class AutoReview:
             self.log(f"{tag}: 그사이 병합되었거나 닫힘 — 리뷰하지 않음")
             if job["kind"] == "comment":
                 self.finish_comments(job, ok=False, reason="닫혔거나 병합된 PR입니다.")
+            return "skipped", "", ""
+        if job["kind"] != "comment" and skips_base(self.cfg, repo, pr["baseRefName"]):
+            self.log(f"{tag}: 병합 대상이 제외 브랜치({pr['baseRefName']})로 바뀜 — 리뷰하지 않음")
             return "skipped", "", ""
         job["head"] = pr["headRefOid"]
         cwd = self.work_dir(repo)
@@ -811,7 +830,7 @@ def cmd_init(args) -> int:
     if claude and cfg.get("review", {}).get("claude_bin", "claude") == "claude":
         cfg.setdefault("review", {})["claude_bin"] = claude
     try:
-        check_limits(merge(DEFAULT_CONFIG, cfg))
+        check_config(merge(DEFAULT_CONFIG, cfg))
     except ValueError as e:
         print(f"설정 오류: {e} ({cfg_path})", file=sys.stderr)
         return 2
@@ -854,6 +873,8 @@ def cmd_status(args) -> int:
     print(f"launchd : {'등록됨' if loaded else '등록 안 됨'} ({LABEL}), 주기 {cfg['interval_sec']}초")
     print(f"오늘    : 리뷰 {d.get('count', 0) if d.get('date') == dt.datetime.now().strftime('%Y-%m-%d') else 0}"
           f"{limit_text(cfg)}")
+    if cfg["initial_review"]["skip_base_branches"]:
+        print(f"제외    : {', '.join(cfg['initial_review']['skip_base_branches'])}(으)로 병합될 PR은 자동 리뷰하지 않음")
     until = (state.get("pause") or {}).get("until")
     if until and now() < parse_iso(until):
         print(f"쉬는 중 : {until}까지 (Claude 사용량 한도·로그인 확인, 바로 하려면 run --now)")
