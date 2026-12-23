@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-23
+
+> [!IMPORTANT]
+> `design-review`로 iOS 앱을 검토한다면 [AXe](https://github.com/cameroncooke/AXe) 2.3.0 이상을 설치하세요: `brew install cameroncooke/axe/axe`. MobileBuildMCP와 hinge는 더 쓰지 않습니다. 다른 skill은 바뀌지 않았습니다.
+
+### 변경
+- **BREAKING** `design-review`: iOS 화면 이동·화면 안정 대기·접근성 요소 목록을 MobileBuildMCP 대신, iPhone Duo 자세를 hinge 대신 **AXe**로 합니다. AXe가 없으면 데모 훅·딥 링크·사람 이동과 Device Hub 방식으로 돕니다. `DR_HINGE`·`DR_MOBILEBUILDMCP`·`DR_DUO_BACKEND=hinge`는 없어졌고 `DR_AXE`·`DR_DUO_BACKEND=axe`가 생겼습니다.
+- `design-review`: 앱 빌드는 저장소의 방법이나 `xcodebuild`로 합니다.
+- `design-review`: 접근성 요소 목록을 `shot`이 함께 저장합니다. 종류·이름·식별자·값과 위치(pt)가 들어가 터치 영역 크기를 잴 수 있고, 접이식 기기는 자세 폴더로 나뉩니다.
+
+### 추가
+- `design-review`: `design_review.py ui check|list|tap|scroll`. `tap`은 누른 뒤 화면이 정말 바뀌었는지 확인하고, 그대로면 실패로 알립니다. `scroll`은 정한 요소가 보일 때까지나 끝까지(`--to-end`) 갑니다.
+
+### 수정
+- `design-review`: **펼친 iPhone Duo에서 누르기·스크롤이 안쪽 화면에 닿지 않던 문제**를 고쳤습니다. MobileBuildMCP에 든 AXe 1.8.0은 성공했다고 알리면서 아무 일도 하지 않아, 이동하지 않은 화면이 찍힐 수 있었습니다.
+
 ## [3.8.5] - 2026-12-22
 
 > [!IMPORTANT]
@@ -212,7 +228,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v3.8.5...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v4.0.0...HEAD
+[4.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.0.0
 [3.8.5]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.5
 [3.8.4]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.4
 [3.8.3]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.3

@@ -1,11 +1,13 @@
 ---
 title: ADR-014 design-review Duo 자세 hinge
 tags: [adr]
-status: accepted
+status: superseded
 date: 2026-12-21
 ---
 
 # ADR-014 design-review Duo 자세 hinge
+
+> [!note] [[ADR-015 design-review AXe]]로 대체됐다(2026-12-23, workflow 4.0.0). hinge 대신 AXe로 자세를 바꾼다.
 
 상위: [[Home]] · 관련: [[design-review]] · 앞선 결정: [[ADR-012 design-review 화면 검토]] · 계획: [[design-review 계획]]
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""design_review.py·contrast.py 동작 테스트. simctl·osascript·hinge는 가짜로 바꿔 시뮬레이터·GUI 없이 돈다.
+"""design_review.py·contrast.py 동작 테스트. simctl·osascript·AXe는 가짜로 바꿔 시뮬레이터·GUI 없이 돈다.
 
 실행: python3 -m unittest discover -s plugins/workflow/skills/design-review/scripts -v
 """
@@ -28,7 +28,7 @@ import design_review as dr  # noqa: E402
 PRO = "AAAA-PRO"
 DUO = "BBBB-DUO"
 OLD = "CCCC-OLD"
-HINGE = "/fake/hinge"
+AXE = "/fake/axe"
 
 
 def png_bytes(w: int, h: int) -> bytes:
@@ -59,12 +59,25 @@ class FakeSim:
         self.session = "Aqua"
         self.console = None  # None이면 ioreg 실패를 흉내 낸다
         self.locked = False
-        # 가짜 hinge(HINGE 경로로 불림)
-        self.hinge_version = "0.3.1"
-        self.hinge_missing = False
-        self.hinge_error = ""
-        self.hinge_orient_broken = False
-        self.hinge_active: str | None = None  # 정하면 posture의 activeDisplay를 이 값으로
+        # 가짜 AXe(AXE 경로로 불림)
+        self.axe_version = "v2.3.0"
+        self.axe_missing = False
+        self.axe_error: dict[str, tuple[str, str]] = {}  # 명령 → (오류 코드, 문구)
+        self.axe_rotate_broken = False
+        self.axe_active: str | None = None  # 정하면 displays의 켜진 화면을 이 값으로
+        self.axe_lag = 0  # 이 횟수만큼 displays가 이전 화면을 알려 준다(화면 전환이 늦는 경우)
+        self.axe_garbage = False
+        self.page = "home"
+        self.scrolls_left = 2
+        self.tap_dead = False
+        self.late_tree = False  # 누른 뒤 화면은 그대로인데 트리만 다듬어지는 경우
+        self.ui_reads = 0
+        self.on_read = lambda: None  # 요소를 읽을 때마다(시간이 가거나 화면이 저절로 바뀌는 흉내)
+        self.read_timeout = False  # 누른 뒤 첫 읽기가 시간 초과된다
+        self.type_ready = lambda: True  # False인 동안 '통계'는 아직 StaticText다
+        self.tap_breaks_reads = 0  # 누른 뒤 이만큼 읽기가 실패한다
+        self.ui_result = None  # 정하면 describe-ui가 이 값을 돌려준다
+        self.read_errors = 0
         self.angle = 0.0
         types = root / "types"
         self.bundles = {}
@@ -104,8 +117,8 @@ class FakeSim:
             if self.console == "nokey":  # IOConsoleUsers 키가 없음 → launchctl 대비책
                 return self.cp(cmd, out=plistlib.dumps({"Other": 1}).decode())
             return self.cp(cmd, out=plistlib.dumps({"IOConsoleUsers": users}).decode())
-        if cmd[0] == HINGE:
-            res = self.hinge(cmd)
+        if cmd[0] == AXE:
+            res = self.axe(cmd)
         elif cmd[0] == "osascript":
             res = self.osa(cmd)
         else:
@@ -129,30 +142,79 @@ class FakeSim:
             self.duo_orient = 1 - self.duo_orient
         return self.cp(cmd, out="ok")
 
-    def hinge(self, cmd):
-        if self.hinge_missing:
+    def axe(self, cmd):
+        if self.axe_missing:
             raise FileNotFoundError(cmd[0])
         if cmd[1] == "--version":
-            return self.cp(cmd, out=self.hinge_version + "\n")
-        assert cmd[1] == "-d", cmd
-        args = cmd[3:]
-        if self.hinge_error:
-            return self.cp(cmd, err=self.hinge_error, rc=1)
+            return self.cp(cmd, out=self.axe_version + "\n")
+        assert cmd[1:3] == ["--output", "json"] and cmd[-2] == "--udid", cmd
+        args = cmd[3:-2]
+        if self.axe_garbage:
+            return self.cp(cmd, out="Segmentation fault", rc=139)
+
+        def fail(code, msg):
+            return self.cp(cmd, out=json.dumps({"didError": True, "data": {}, "error": {"code": code, "message": msg}}), rc=1)
+
+        def ok(result):
+            return self.cp(cmd, out=json.dumps({"didError": False, "data": {"result": result}}))
+
         op = args[0]
-        if op == "get":
-            return self.cp(cmd, out=f"{self.angle:.1f}\n")
-        if op in ("set", "sweep"):
-            self.angle = float(args[-1] if op == "set" else args[2])
-            self.duo_open = self.angle > 30
-            return self.cp(cmd)
-        if op == "orient":
-            if not self.hinge_orient_broken:  # 안쪽 화면은 바깥과 90° 어긋난다: portrait 이벤트 → 안쪽 가로
-                self.duo_orient = 0 if args[1] in ("portrait", "portrait-upside-down") else 1
-            return self.cp(cmd)
-        if op == "posture":
-            active = self.hinge_active or ("LCD-1" if self.duo_open else "LCD")
-            return self.cp(cmd, out=json.dumps({"device": {"udid": cmd[2]}, "angle": self.angle, "activeDisplay": active}))
-        raise AssertionError(f"모르는 hinge 호출: {args}")
+        if op in self.axe_error:
+            if op == "hinge" and args[1] == "set":  # 각도는 바뀌었지만 화면이 늦는 실패
+                self.angle = float(args[2])
+                self.duo_open = self.angle > 30
+            return fail(*self.axe_error[op])
+        if op == "hinge":
+            if args[1] == "set":
+                self.angle = float(args[2])
+                self.duo_open = self.angle > 30
+            return ok({"hinge": {"degrees": self.angle}})
+        if op == "rotate":
+            if not self.axe_rotate_broken:
+                self.duo_orient = 1 - self.duo_orient
+            return ok({"direction": args[1]})
+        if op == "displays":
+            role = self.axe_active or ("inner" if self.duo_open else "outer")
+            if self.axe_lag:
+                self.axe_lag -= 1
+                role = "outer" if role == "inner" else "inner"
+            return ok({"activeScreen": {"role": role, "orientation": "landscape" if self.duo_orient == 0 else "portrait"}})
+        if op == "describe-ui":
+            self.ui_reads += 1
+            self.on_read()
+            if self.read_errors:
+                self.read_errors -= 1
+                return fail("commandFailed", "Timed out creating the simulator remote automation session")
+            if self.read_timeout and any("tap" in c for c in self.calls):
+                self.read_timeout = False
+                raise dr.DRError("시간 초과(60초): axe")
+            if self.ui_result is not None:
+                return ok(self.ui_result)
+            fr = {"x": 0, "y": 10.04, "width": 40, "height": 44}
+            kids = [{"type": "Button", "AXLabel": None, "AXUniqueId": None, "frame": fr, "children": []},
+                    {"type": "Group", "AXLabel": None, "frame": fr, "children": [
+                        {"type": "Button", "AXLabel": "통계", "AXUniqueId": "tab.stats", "AXValue": 1, "enabled": False,
+                         "frame": fr, "children": []}]},
+                    {"type": "Heading", "AXLabel": self.page, "frame": fr, "children": []}]
+            if self.late_tree and any("tap" in c for c in self.calls):
+                kids[2].update(type="Button", AXUniqueId="late")
+                kids.reverse()
+            if not self.type_ready():
+                kids[1]["children"][0]["type"] = "StaticText"
+            return ok({"roots": [{"type": "Application", "AXLabel": "앱", "frame": fr, "children": kids}]})
+        if op == "tap":
+            self.read_errors = self.tap_breaks_reads
+            if args[1] == "--label=없음":
+                return fail("elementNotFound", "No accessibility element matched")
+            if not self.tap_dead:
+                self.page = "stats"
+            return ok({"outcome": "completed"})
+        if op == "gesture":
+            if self.scrolls_left:
+                self.scrolls_left -= 1
+                self.page = f"scrolled {self.scrolls_left}"
+            return ok({"outcome": "completed"})
+        raise AssertionError(f"모르는 AXe 호출: {args}")
 
     def simctl(self, cmd, a):
         if a[:2] == ["list", "devices"]:
@@ -226,13 +288,15 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.env = {k: os.environ.get(k) for k in ("DR_STATE_DIR", "DR_NO_WAIT_UI", "DR_POSTURE_WAIT", "DR_RETENTION_DAYS",
-                                                   "DR_DUO_BACKEND", "DR_HINGE")}
+                                                   "DR_DUO_BACKEND", "DR_AXE", "PATH")}
         os.environ["DR_STATE_DIR"] = str(self.root / "state")
         os.environ["DR_NO_WAIT_UI"] = "1"
         os.environ["DR_POSTURE_WAIT"] = "0"
         os.environ.pop("DR_RETENTION_DAYS", None)
-        os.environ["DR_DUO_BACKEND"] = "devicehub"  # 이 Mac에 hinge가 깔려 있어도 Device Hub 테스트가 그대로 돌게
-        os.environ.pop("DR_HINGE", None)
+        os.environ["DR_DUO_BACKEND"] = "devicehub"  # 이 Mac에 AXe가 깔려 있어도 Device Hub 테스트가 그대로 돌게
+        os.environ.pop("DR_AXE", None)
+        os.environ["PATH"] = str(self.root / "empty")  # 깔린 AXe를 찾지 않게
+        dr._axe_versions.clear()
         self.sim = FakeSim(self.root)
         self._orig_run = dr.run_cmd
         self._orig_sleep = dr.time.sleep
@@ -835,67 +899,86 @@ class DuoTest(Base):
         self.assertEqual(self.presses(), [])
 
 
-class HingeTest(Base):
-    """hinge(HID 이벤트)로 자세를 바꾸는 경로."""
+class AxeBase(Base):
+    devices = [DUO]
 
     def setUp(self):
         super().setUp()
         os.environ["DR_DUO_BACKEND"] = "auto"
-        os.environ["DR_HINGE"] = HINGE
-        self.run_dir = self.newrun()
-        dr.state_save(self.run_dir, [DUO])
+        os.environ["DR_AXE"] = AXE
+        self.run_dir = self.newrun().resolve()  # CLI는 경로를 풀어 쓴다(/var → /private/var) — 잠금 주인이 같게
+        dr.state_save(self.run_dir, self.devices)
         dr.state_prepare(self.run_dir)
 
-    def hinge_ops(self):
-        return [c[3:] for c in self.sim.calls if c[0] == HINGE and c[1] == "-d"]
+    def set_version(self, ver):
+        self.sim.axe_version = ver
+        dr._axe_versions.clear()
+
+    def axe_ops(self, op=None):
+        ops = [c[3:-2] for c in self.sim.calls if c[0] == AXE and c[1] == "--output"]
+        return [o for o in ops if o[0] == op] if op else ops
+
+
+class AxeDuoTest(AxeBase):
+    """AXe(HID 이벤트)로 자세를 바꾸는 경로."""
 
     def no_devicehub(self):
         self.assertFalse(any(c[0] in ("osascript", "ioreg", "launchctl") for c in self.sim.calls))
 
-    def test_backend_auto_picks_hinge(self):
-        self.assertEqual(dr.duo_backend(), ("hinge", "0.3.1"))
+    def test_backend_auto_picks_axe(self):
+        self.assertEqual(dr.duo_backend(), ("axe", "2.3.0"))
 
-    def test_old_or_unreadable_hinge_falls_back(self):
-        for ver in ("0.2.9", "garbage"):
-            self.sim.hinge_version = ver
-            self.assertEqual(dr.duo_backend(), ("devicehub", ""))
-        self.sim.hinge_version = "0.3.1"
-        self.sim.hinge_missing = True
+    def test_old_foreign_or_missing_axe_falls_back(self):
+        for ver in ("1.8.0", "v2.2.9", "4.10.3-deque (axe-core)", ""):
+            self.set_version(ver)
+            self.assertEqual(dr.duo_backend(), ("devicehub", ""), ver)
+        self.set_version("v2.3.0")
+        self.sim.axe_missing = True
         self.assertEqual(dr.duo_backend(), ("devicehub", ""))
 
-    def test_forced_hinge_without_hinge_is_code_5(self):
-        os.environ["DR_DUO_BACKEND"] = "hinge"
-        self.sim.hinge_missing = True
+    def test_forced_axe_without_axe_is_code_5(self):
+        os.environ["DR_DUO_BACKEND"] = "axe"
+        self.set_version("1.8.0")
         with self.assertRaises(dr.DRError) as e:
             dr.duo_set(self.run_dir, DUO, "open")
         self.assertEqual(e.exception.code, 5)
-        self.assertIn("DR_DUO_BACKEND=devicehub", str(e.exception))
-        self.sim.hinge_missing = False
-        self.sim.hinge_version = "0.2.0"
+        self.assertIn("2.3.0 이상", str(e.exception))
+
+    def test_unknown_and_removed_backend_are_argument_errors(self):
+        for name in ("magic", "hinge"):
+            os.environ["DR_DUO_BACKEND"] = name
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(dr.main(["duo", "check", DUO]), 2)
+        self.assertIn("빠졌습니다", err.getvalue())
+
+    def test_all_postures(self):
+        for posture, display, orient, angle in (("open", "primary-1", 0, 180), ("half", "primary-1", 0, 130),
+                                                ("rotopen", "primary-1", 1, 180), ("rothalf", "primary-1", 1, 130),
+                                                ("closed", "primary", 0, 0)):
+            self.assertEqual(dr.duo_set(self.run_dir, DUO, posture), display, posture)
+            self.assertEqual((self.sim.duo_orient, self.sim.angle), (orient, angle), posture)
+        self.no_devicehub()
+
+    def test_rotation_goes_back_the_way_it_came(self):
+        # 같은 방향으로만 돌리면 가로가 거꾸로(180°)가 된다 — 세로로는 왼쪽, 가로로는 오른쪽
+        self.sim.duo_orient = 0
+        dr.duo_set(self.run_dir, DUO, "rotopen")
+        dr.duo_set(self.run_dir, DUO, "open")
+        self.assertEqual(self.axe_ops("rotate"), [["rotate", "left"], ["rotate", "right"]])
+
+    def test_waits_for_late_screen_switch(self):
+        self.sim.axe_lag = 5
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "open"), "primary-1")
+        self.assertGreaterEqual(len(self.axe_ops("displays")), 6)
+
+    def test_unsettled_hinge_error_is_waited_out_but_others_fail(self):
+        self.sim.axe_error["hinge"] = ("screensDidNotSettle", "The screens did not settle")
+        self.assertEqual(dr.duo_set(self.run_dir, DUO, "half"), "primary-1")
+        self.sim.axe_error["hinge"] = ("hingeUnavailable", "no hinge service")
         with self.assertRaises(dr.DRError) as e:
-            dr.duo_backend()
-        self.assertIn("0.3.0 이상", str(e.exception))
-
-    def test_unknown_backend_is_argument_error(self):
-        os.environ["DR_DUO_BACKEND"] = "magic"
-        self.assertEqual(dr.main(["duo", "check", DUO]), 2)
-
-    def test_closed(self):
-        self.sim.duo_orient = 1
-        self.assertEqual(dr.duo_set(self.run_dir, DUO, "closed"), "primary")
-        self.assertFalse(self.sim.duo_open)
-        self.assertEqual(self.sim.duo_orient, 0)  # 안쪽 가로에서 닫는다
-        ops = self.hinge_ops()
-        self.assertIn(["sweep", "0.0", "180", "0.5"], ops)  # 닫힘→펼침은 한 번에 바꾸지 않는다
-        self.assertIn(["set", "0"], ops)
-        self.no_devicehub()
-
-    def test_open_half_and_rotated(self):
-        for posture, orient, angle in (("open", 0, 180), ("half", 0, 130), ("rotopen", 1, 180), ("rothalf", 1, 130)):
-            self.assertEqual(dr.duo_set(self.run_dir, DUO, posture), "primary-1", posture)
-            self.assertEqual(self.sim.duo_orient, orient, posture)
-            self.assertEqual(self.sim.angle, angle, posture)
-        self.no_devicehub()
+            dr.duo_set(self.run_dir, DUO, "open")
+        self.assertIn("no hinge service", str(e.exception))
 
     def test_same_name_duo_and_devicehub_lock_do_not_matter(self):
         # UDID로 정하므로 이름이 같은 Duo가 있어도 되고, Device Hub 전역 잠금도 쓰지 않는다
@@ -910,7 +993,7 @@ class HingeTest(Base):
         self.assertEqual(dr.duo_set(self.run_dir, DUO, "open"), "primary-1")
 
     def test_wrong_active_display_fails(self):
-        self.sim.hinge_active = "LCD"  # 펼쳤는데 바깥 화면이 UI를 띄움(경로에 따라 생길 수 있음)
+        self.sim.axe_active = "outer"
         with self.assertRaises(dr.DRError) as e:
             dr.duo_set(self.run_dir, DUO, "half")
         self.assertIn("primary-1", str(e.exception))
@@ -923,17 +1006,10 @@ class HingeTest(Base):
 
     def test_rotation_that_never_takes_effect_fails(self):
         self.sim.duo_orient = 1
-        self.sim.hinge_orient_broken = True
+        self.sim.axe_rotate_broken = True
         with self.assertRaises(dr.DRError) as e:
             dr.duo_set(self.run_dir, DUO, "open")
         self.assertIn("방향", str(e.exception))
-        self.assertEqual(len([o for o in self.hinge_ops() if o[0] == "orient"]), len(dr.HINGE_ORIENTS))
-
-    def test_hinge_failure_is_reported(self):
-        self.sim.hinge_error = "hinge: no booted simulator matches"
-        with self.assertRaises(dr.DRError) as e:
-            dr.duo_set(self.run_dir, DUO, "open")
-        self.assertIn("no booted simulator", str(e.exception))
 
     def test_restore(self):
         dr.duo_set(self.run_dir, DUO, "rothalf")
@@ -953,7 +1029,7 @@ class HingeTest(Base):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(dr.main(["duo", "check", DUO]), 0)
-        self.assertEqual(out.getvalue().strip(), "backend: hinge 0.3.1")
+        self.assertEqual(out.getvalue().strip(), "backend: axe 2.3.0")
         self.no_devicehub()
         os.environ["DR_DUO_BACKEND"] = "devicehub"
         out = io.StringIO()
@@ -965,6 +1041,253 @@ class HingeTest(Base):
         self.sim.buttons = ["Closed", "Open"]  # Device Hub 방식은 버튼이 빠지면 실패
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(dr.main(["duo", "check", DUO]), 1)
+
+
+class UiTest(AxeBase):
+    """화면 요소 읽기·누르기·촬영 때 요소 목록 저장."""
+    devices = [PRO]
+
+    def setUp(self):
+        super().setUp()
+        self.clock = [0.0]
+        self.read_cost = 0.05
+        self._mono = dr.time.monotonic
+        dr.time.monotonic = lambda: self.clock[0]
+        dr.time.sleep = self.tick
+        self.sim.on_read = lambda: self.tick(self.read_cost)
+
+    def tearDown(self):
+        dr.time.monotonic = self._mono
+        super().tearDown()
+
+    def tick(self, s):
+        self.clock[0] += s
+
+    def tap(self, *opts):
+        return self.cli("tap", str(self.run_dir), PRO, *opts)
+
+    def cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = dr.main(["ui", *args])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_elements_keep_unlabelled_buttons_and_drop_groups(self):
+        els = dr.ui_elements(PRO)
+        self.assertEqual([(e["type"], e["label"]) for e in els],
+                         [("Application", "앱"), ("Button", ""), ("Button", "통계"), ("Heading", "home")])
+        self.assertEqual(els[2], {"type": "Button", "label": "통계", "id": "tab.stats", "value": "1", "enabled": False,
+                                  "frame": [0.0, 10.0, 40.0, 44.0]})
+
+    def test_check(self):
+        self.assertEqual(self.cli("check")[:2], (0, "axe 2.3.0\n"))
+        self.set_version("1.8.0")
+        rc, _, err = self.cli("check")
+        self.assertEqual(rc, 5)
+        self.assertIn(dr.AXE_INSTALL, err)
+
+    def test_tap_confirms_change(self):
+        rc, out, _ = self.cli("tap", str(self.run_dir), PRO, "--label=통계", "--type=Button", "--expect=stats")
+        self.assertEqual((rc, out), (0, "누름 — 도착 확인함\n"))
+        self.assertEqual(self.axe_ops("tap"), [["tap", "--label=통계", "--element-type=Button"]])
+
+    def test_tap_without_effect_fails(self):
+        # AXe 1.8.0이 펼친 Duo에서 하던 "성공이라고 알리고 아무 일도 없음"을 잡는다
+        self.sim.tap_dead = True
+        rc, _, err = self.cli("tap", str(self.run_dir), PRO, "--id=tab.stats")
+        self.assertEqual(rc, 1)
+        self.assertIn("그대로", err)
+
+    def test_expect_already_visible_is_refused_before_tapping(self):
+        rc, _, err = self.tap("--id=tab.stats", "--expect=통계")
+        self.assertEqual(rc, 2)
+        self.assertIn("누르기 전부터", err)
+        self.assertEqual(self.axe_ops("tap"), [])
+
+    def loading(self, until):
+        """until초까지 읽을 때마다 화면이 저절로 바뀐다."""
+        def on_read():
+            self.tick(self.read_cost)
+            if self.clock[0] < until:
+                self.sim.page = f"로딩 {self.clock[0]:.2f}"
+        self.sim.on_read = on_read
+
+    def test_dead_tap_on_loading_screen_is_not_success(self):
+        # 읽기가 느려도(0.5초) 저절로 바뀐 것을 누른 결과로 보지 않는다
+        self.sim.tap_dead, self.read_cost = True, 0.5
+        self.loading(until=3)
+        rc, _, err = self.tap("--id=tab.stats")
+        self.assertEqual(rc, 1)
+        self.assertIn("그대로", err)
+
+    def test_restless_screen_needs_expect(self):
+        self.loading(until=10 ** 6)
+        rc, _, err = self.tap("--id=tab.stats")
+        self.assertEqual((rc, self.axe_ops("tap")), (1, []))
+        self.assertIn("--expect", err)
+        self.sim.tap_dead = True
+        self.assertEqual(self.tap("--id=tab.stats", "--expect=stats")[0], 1)
+
+    def test_unreadable_after_tap_is_reported_as_unknown(self):
+        self.sim.tap_breaks_reads = 2  # 한 번 못 읽어도(다시 읽기 포함) 이어서 확인한다
+        self.assertEqual(self.tap("--id=tab.stats")[0], 0)
+        self.sim.page, self.sim.tap_breaks_reads = "home", 999
+        rc, _, err = self.tap("--id=tab.stats")
+        self.assertEqual(rc, 1)
+        self.assertIn("결과를 모릅니다", err)
+
+    def test_timeout_after_tap_does_not_hide_success(self):
+        self.sim.read_timeout = True
+        self.assertEqual(self.tap("--id=tab.stats", "--expect=stats")[0], 0)
+
+    def test_waits_for_requested_type(self):
+        self.sim.type_ready = lambda: self.clock[0] > 3
+        self.assertEqual(self.tap("--label=통계", "--type=Button", "--expect=stats")[0], 0)
+        self.assertGreater(self.clock[0], 3)
+
+    def test_ticking_timer_needs_expect(self):
+        def on_read():
+            self.tick(self.read_cost)
+            self.sim.page = f"{int(self.clock[0])}초"
+        self.sim.on_read = on_read
+        rc, _, err = self.tap("--id=tab.stats")
+        self.assertEqual((rc, self.axe_ops("tap")), (1, []))
+        self.assertIn("--expect", err)
+
+    def test_missing_value_and_unknown_option_are_refused(self):
+        for opts in (["--id"], ["--label"], ["--id=a", "--expct=설정"], ["--id=a", "--expect"]):
+            self.assertEqual(self.tap(*opts)[0], 2, opts)
+        self.assertEqual(self.cli("scroll", str(self.run_dir), PRO, "--to-end=1")[0], 2)
+        self.assertEqual(self.cli("list", str(self.run_dir), PRO, "--al")[0], 2)
+        self.assertEqual(self.sim.ui_reads, 0)
+
+    def test_restored_device_is_refused(self):
+        dr.state_restore(self.run_dir)
+        for cmd in (["list"], ["scroll"], ["tap"]):
+            extra = {"list": [], "scroll": ["--to-end"], "tap": ["--id=a"]}[cmd[0]]
+            self.assertEqual(self.cli(*cmd, str(self.run_dir), PRO, *extra)[0], 6, cmd)
+        self.assertEqual(self.sim.ui_reads, 0)
+
+    def test_late_tree_refinement_is_not_a_change(self):
+        self.sim.tap_dead = self.sim.late_tree = True
+        self.assertEqual(self.cli("tap", str(self.run_dir), PRO, "--id=tab.stats")[0], 1)
+
+    def test_tap_wrong_destination_and_missing_element(self):
+        self.assertIn("설정", self.cli("tap", str(self.run_dir), PRO, "--id=tab.stats", "--expect=설정")[2])
+        self.assertIn("No accessibility element", self.cli("tap", str(self.run_dir), PRO, "--label=없음")[2])
+
+    def test_tap_needs_one_selector_and_owned_device(self):
+        self.assertEqual(self.cli("tap", str(self.run_dir), PRO)[0], 2)
+        self.assertEqual(self.cli("tap", str(self.run_dir), PRO, "--id=a", "--label=b")[0], 2)
+        self.assertEqual(self.cli("tap", str(self.run_dir), DUO, "--id=a")[0], 6)
+        self.assertEqual(self.axe_ops("tap"), [])
+
+    def test_scroll(self):
+        self.assertEqual(self.cli("scroll", str(self.run_dir), PRO, "--to-label=약관", "--inside-id=list")[0], 0)
+        self.assertEqual(self.axe_ops("gesture"), [["gesture", "scroll-up", "--inside-id=list", "--until-label=약관"]])
+        self.assertEqual(self.cli("scroll", str(self.run_dir), PRO, "--to-id=a", "--direction=sideways")[0], 2)
+
+    def test_scroll_to_end(self):
+        self.assertEqual(self.cli("scroll", str(self.run_dir), PRO, "--to-end")[:2], (0, "끝\n"))
+        self.assertEqual(len(self.axe_ops("gesture")), 3)  # 두 번 움직이고 한 번은 그대로
+        self.assertEqual(self.cli("scroll", str(self.run_dir), PRO, "--to-end")[0], 1)  # 처음부터 움직이지 않으면 실패
+        self.sim.scrolls_left = 99
+        self.assertIn("30번", self.cli("scroll", str(self.run_dir), PRO, "--to-end")[2])
+        self.assertEqual(self.cli("scroll", str(self.run_dir), PRO, "--to-end", "--to-id=a")[0], 2)
+
+    def test_list(self):
+        rc, out, _ = self.cli("list", str(self.run_dir), PRO)
+        self.assertEqual(rc, 0)
+        self.assertIn("Button\t통계\ttab.stats\t1\t0,10,40,44", out)
+        self.assertNotIn("Application", out)
+
+    def test_read_is_retried_once(self):
+        self.sim.read_errors = 1
+        self.assertTrue(dr.ui_elements(PRO))
+        self.sim.read_errors = 2
+        with self.assertRaises(dr.AxeError):
+            dr.ui_elements(PRO)
+
+    def test_unreadable_output_is_an_error(self):
+        self.sim.axe_garbage = True
+        with self.assertRaises(dr.AxeError) as e:
+            dr.axe(PRO, "displays")
+        self.assertIn("Segmentation", str(e.exception))
+
+    def shot(self, modes=("ax", "light", "dark"), udid=PRO, display=None, posture=None):
+        return dr.shot(self.run_dir, "S-1", "empty", list(modes), [udid], display, posture, 1, 10)
+
+    def test_shot_saves_elements_once_at_default_text_size(self):
+        res = self.shot()
+        self.assertEqual([r.get("ax") for r in res], [None, "ax/iPhone-18-Pro/S-1-empty.json", None])
+        data = json.loads((self.run_dir / res[1]["ax"]).read_text())
+        self.assertEqual((data["screen"], data["state"], data["posture"]), ("S-1", "empty", None))
+        self.assertIn("통계", [e["label"] for e in data["elements"]])
+        self.assertNotIn("ax", self.shot(["ax"])[0])
+
+    def test_shot_posture_folder(self):
+        dr.state_save(self.run_dir, [DUO]); dr.state_prepare(self.run_dir)
+        res = self.shot(["light"], DUO, "primary-1", "half")
+        self.assertEqual(res[0]["ax"], "ax/iPhone-Duo/half/S-1-empty.json")
+
+    def test_shot_survives_element_failure_and_missing_axe(self):
+        self.shot(["light"])
+        self.sim.read_errors = 99
+        res = self.shot(["light"])
+        self.assertTrue(res[0]["ok"])
+        self.assertIn("Timed out", res[0]["ax_error"])
+        self.assertFalse((self.run_dir / "ax/iPhone-18-Pro/S-1-empty.json").exists())  # 이전 목록을 새것처럼 남기지 않는다
+        self.set_version("1.8.0")
+        res = self.shot(["light"])
+        self.assertTrue(res[0]["ok"])
+        self.assertFalse({"ax", "ax_error"} & set(res[0]))
+
+    def test_shot_survives_changed_output_format(self):
+        frame = {"x": "넓음", "y": 0, "width": 1, "height": 1}
+        for bad in ([{"type": "Button", "frame": frame}], [], {"nodes": []}):
+            self.sim.ui_result = bad
+            res = self.shot(["light"])
+            self.assertTrue(res[0]["ok"], bad)
+            self.assertIn("describe-ui", res[0]["ax_error"])
+        self.assertEqual(len((self.run_dir / "shots/index.jsonl").read_text().splitlines()), 3)
+
+    def test_error_given_as_text(self):
+        orig = dr.run_cmd
+        dr.run_cmd = lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, json.dumps({"didError": True, "error": "boom"}), "")
+        try:
+            with self.assertRaises(dr.AxeError) as e:
+                dr.axe(PRO, "displays")
+        finally:
+            dr.run_cmd = orig
+        self.assertIn("boom", str(e.exception))
+
+    def test_settled_compares_even_when_reads_are_slow(self):
+        self.read_cost = 2
+        self.assertTrue(dr._settled(PRO, 0.3)[1])
+        self.assertGreaterEqual(self.sim.ui_reads, 2)
+
+    def test_wait_ui(self):
+        os.environ.pop("DR_NO_WAIT_UI")
+        slept = []
+        clock = [0.0]
+        dr.time.sleep = lambda s: (slept.append(s), clock.__setitem__(0, clock[0] + s))
+        orig, dr.time.monotonic = dr.time.monotonic, lambda: clock[0]
+        try:
+            dr._wait_ui(PRO, 1000)
+            self.assertGreaterEqual(clock[0], 1.0)  # 요소가 그대로여도 전환 애니메이션 동안은 기다린다
+            pages = iter(range(10 ** 6))
+            real = dr.ui_elements
+            dr.ui_elements = lambda u: [{"label": str(next(pages)), "value": "", "enabled": True, "frame": [0, 0, 1, 1]}]  # 계속 움직이는 화면은 8초에서 끊는다
+            clock[0] = 0.0
+            dr._wait_ui(PRO, 1000)
+            dr.ui_elements = real
+            self.assertTrue(8 <= clock[0] < 9)
+            self.set_version("1.8.0")
+            slept.clear()
+            dr._wait_ui(PRO, 700)
+            self.assertEqual(slept, [0.7])
+        finally:
+            dr.time.monotonic = orig
 
 
 class ReportTest(Base):

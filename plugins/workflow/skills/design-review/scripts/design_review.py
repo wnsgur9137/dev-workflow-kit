@@ -2,9 +2,8 @@
 """/workflow:design-review 도우미 — iOS 시뮬레이터 기기 고르기·상태 저장과 되돌리기·여러 기기 동시 촬영·Duo 자세·실행 폴더.
 
 표준 라이브러리만 쓴다. 시뮬레이터는 `xcrun simctl`로 다루고(환경 변수 DR_SIMCTL로 바꿀 수 있음),
-Duo 자세는 PATH에 hinge(https://github.com/artemnovichkov/hinge, 0.3.0 이상)가 있으면 그것으로 바꾸고(HID 이벤트 —
-Device Hub·손쉬운 사용 권한이 필요 없음), 없으면 같은 폴더의 duo_posture.js(JXA)로 Device Hub 버튼을 누른다.
-DR_DUO_BACKEND=auto|hinge|devicehub로 고를 수 있고, DR_HINGE로 hinge 경로를 줄 수 있다.
+화면 요소 읽기·누르기·스크롤과 Duo 자세는 AXe(https://github.com/cameroncooke/AXe, 2.3.0 이상)로 한다(DR_AXE로 경로를 줄 수 있음).
+AXe가 없으면 Duo 자세만 같은 폴더의 duo_posture.js(JXA)로 Device Hub 버튼을 눌러 바꾼다(DR_DUO_BACKEND=auto|axe|devicehub).
 
 사용:
   design_review.py devices [--json]
@@ -16,6 +15,11 @@ DR_DUO_BACKEND=auto|hinge|devicehub로 고를 수 있고, DR_HINGE로 hinge 경�
   design_review.py state restore <실행 폴더>
   design_review.py shot <실행 폴더> --screen=<ID> [--state=<상태>] [--modes=light,dark,ax]
                         [--devices=<UDID>,...] [--display=<이름>] [--posture=<자세|current>] [--parallel=N] [--settle-ms=N]
+  design_review.py ui check
+  design_review.py ui list <실행 폴더> <UDID> [--all]
+  design_review.py ui tap <실행 폴더> <UDID> --id=<식별자>|--label=<이름> [--type=<종류>] [--expect=<이름|식별자>]
+  design_review.py ui scroll <실행 폴더> <UDID> --to-id=<식별자>|--to-label=<이름>|--to-end
+                             [--inside-id=<식별자>] [--direction=up|down|left|right]
   design_review.py duo check <UDID>
   design_review.py duo buttons <UDID>
   design_review.py duo set <실행 폴더> <UDID> <closed|half|open|rothalf|rotopen>
@@ -23,7 +27,7 @@ DR_DUO_BACKEND=auto|hinge|devicehub로 고를 수 있고, DR_HINGE로 hinge 경�
   design_review.py report <실행 폴더>
 
 종료 코드: 0 성공 · 1 실패 · 2 인자 오류 · 3 기기 이름이 여럿과 맞음 · 4 기기 없음
-          · 5 손쉬운 사용 권한·GUI 없음(또는 DR_DUO_BACKEND=hinge인데 hinge 없음) · 6 기기 잠김
+          · 5 손쉬운 사용 권한·GUI 없음(또는 쓸 수 있는 AXe 없음) · 6 기기 잠김
 """
 from __future__ import annotations
 
@@ -58,14 +62,12 @@ MODES = {
 POSTURES = ("closed", "half", "open", "rothalf", "rotopen")
 # Device Hub 아래 막대의 자세 버튼 help 문구. 이 넷만 누른다.
 DUO_BUTTONS = ("Closed", "Partially Open", "Open", "Rotate Right")
-# hinge: posture·orient·sweep이 있는 첫 버전. 반쯤 접힘은 Device Hub "Partially Open"과 같은 130°.
-HINGE_MIN = (0, 3, 0)
-HINGE_HALF = 130
-# 안쪽 화면 방향을 맞출 때 이 차례로 orient를 보낸다. 값과 화면 방향의 짝은 화면마다 달라(안쪽은 바깥과 90° 어긋남)
-# 보낸 뒤 찍은 이미지로 확인한다.
-HINGE_ORIENTS = ("portrait", "landscape-left", "landscape-right", "portrait-upside-down")
-# hinge posture의 화면 이름(devicectl) → simctl io --display 이름
-HINGE_DISPLAYS = {"LCD": "primary", "LCD-1": "primary-1"}
+# 검증한 첫 버전. 1.x는 펼친 Duo에서 탭이 성공했다고 알리지만 안쪽 화면에 닿지 않는다(ADR-015).
+AXE_MIN = (2, 3, 0)
+AXE_INSTALL = "brew install cameroncooke/axe/axe"
+DUO_HALF = 130  # 반쯤 접힘 — Device Hub "Partially Open"과 같은 각도
+# AXe displays의 화면 역할 → simctl io --display 이름
+AXE_DISPLAYS = {"outer": "primary", "inner": "primary-1"}
 SAFE_NAME = re.compile(r"[^0-9A-Za-z가-힣._-]+")
 
 
@@ -548,19 +550,222 @@ def state_restore(run: Path) -> list[str]:
     return problems
 
 
+# ---------------------------------------------------------------- 화면 요소·누르기 (AXe)
+
+class AxeError(DRError):
+    """AXe가 돌려준 실패. axe_code는 AXe의 오류 코드(elementNotFound 등)."""
+
+    def __init__(self, message: str, axe_code: str = ""):
+        super().__init__(message)
+        self.axe_code = axe_code
+
+
+_axe_versions: dict[str, tuple[int, int, int] | None] = {}
+
+
+def _axe_bin() -> str | None:
+    return os.environ.get("DR_AXE") or shutil.which("axe")
+
+
+def _axe_probe() -> tuple[int, int, int] | None:
+    """PATH(또는 DR_AXE)의 AXe 버전. 이름이 같은 다른 프로그램(Deque axe 등)이거나 읽지 못하면 None."""
+    binary = _axe_bin()
+    if not binary:
+        return None
+    if binary not in _axe_versions:
+        ver = None
+        with contextlib.suppress(OSError, DRError):
+            cp = run_cmd([binary, "--version"], timeout=20, check=False)
+            m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", (cp.stdout or "").strip())
+            if cp.returncode == 0 and m:
+                ver = tuple(int(x) for x in m.groups())
+        _axe_versions[binary] = ver  # type: ignore[assignment]
+    return _axe_versions[binary]
+
+
+def axe_version() -> str | None:
+    """쓸 수 있는(AXE_MIN 이상) AXe의 버전. 없으면 None."""
+    ver = _axe_probe()
+    return ".".join(map(str, ver)) if ver and ver >= AXE_MIN else None
+
+
+def axe_require() -> str:
+    ver = axe_version()
+    if ver:
+        return ver
+    found, need = _axe_probe(), ".".join(map(str, AXE_MIN))
+    why = ("AXe를 찾지 못했습니다" if not _axe_bin() else
+           f"AXe 버전을 읽지 못했습니다({_axe_bin()})" if not found else
+           f"AXe {'.'.join(map(str, found))} — {need} 이상이 필요합니다")
+    raise DRError(f"{why} (설치: {AXE_INSTALL})", 5)
+
+
+def axe(udid: str, *args: str, timeout: float = 60):
+    """AXe 명령을 JSON 출력으로 실행하고 결과(data.result)를 돌려준다."""
+    label = " ".join(args[:2])
+    try:
+        cp = run_cmd([_axe_bin() or "axe", "--output", "json", *args, "--udid", udid], timeout=timeout, check=False)
+    except OSError as e:
+        raise DRError(f"AXe를 실행하지 못했습니다: {e}") from e
+    try:
+        env = json.loads(cp.stdout)
+        failed, err, data = env["didError"], env.get("error") or {}, env.get("data") or {}
+        err = err if isinstance(err, dict) else {"message": err}
+        result = data.get("result")
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise AxeError(f"axe {label} 출력을 읽지 못했습니다: {(cp.stderr or cp.stdout).strip()[:300]}") from e
+    if failed or cp.returncode != 0:
+        raise AxeError(f"axe {label} 실패: {str(err.get('message') or cp.stderr).strip()[:300]}", str(err.get("code") or ""))
+    return result
+
+
+def _flatten(node, out: list[dict]) -> None:
+    if isinstance(node, list):
+        for n in node:
+            _flatten(n, out)
+    elif isinstance(node, dict):
+        f = node.get("frame")
+        if node.get("type") and isinstance(f, dict):
+            out.append({
+                "type": node["type"],
+                "label": node.get("AXLabel") or "",
+                "id": node.get("AXUniqueId") or "",
+                "value": "" if node.get("AXValue") is None else str(node["AXValue"]),
+                "enabled": node.get("enabled") is not False,
+                "frame": [round(float(f.get(k) or 0), 1) for k in ("x", "y", "width", "height")],
+            })
+        for key in ("roots", "children"):
+            _flatten(node.get(key), out)
+
+
+def ui_elements(udid: str) -> list[dict]:
+    """켜진 화면의 요소를 읽는 순서대로. 이름·식별자·값이 없는 묶음(Group 등)은 빼고, 이름 없는 버튼·이미지는 남긴다."""
+    for i in range(2):
+        try:
+            out: list[dict] = []
+            try:
+                _flatten(axe(udid, "describe-ui"), out)
+            except (ValueError, TypeError, AttributeError) as e:
+                raise AxeError(f"axe describe-ui 출력 형식이 다릅니다: {e}") from e
+            if not out:
+                raise AxeError("axe describe-ui가 요소를 하나도 돌려주지 않았습니다")
+            break
+        except AxeError:
+            if i:
+                raise
+            time.sleep(1)  # 부팅 직후·부하가 클 때 첫 읽기가 시간 초과로 실패할 수 있다 — 읽기만 한 번 다시 한다
+    return [e for e in out if e["label"] or e["id"] or e["value"] or e["type"] not in ("Group", "Other", "GenericElement")]
+
+
+def _look(elements: list[dict]) -> list[tuple]:
+    """화면이 달라졌는지 비교할 값 — 보이는 내용(이름·값·활성·위치)만. 종류·식별자·순서는 뺀다: 화면이 그대로여도
+    접근성 트리가 늦게 다듬어져 같은 자리의 StaticText가 Button으로 바뀌고 식별자가 붙는다(2026-12-23 실측)."""
+    return sorted((e["label"], e["value"], e["enabled"], *e["frame"]) for e in elements)
+
+
+def _settled(udid: str, hold: float, limit: float = 8) -> tuple[list[dict], bool]:
+    """요소가 hold초 동안 그대로일 때의 (목록, True). limit초가 지나면(계속 움직이는 화면) (마지막 목록, False).
+    읽기 자체가 hold보다 오래 걸려도 적어도 한 번은 다시 읽어 비교한다."""
+    start = time.monotonic()
+    last = ui_elements(udid)
+    since = time.monotonic()
+    while True:
+        time.sleep(0.2)
+        cur = ui_elements(udid)
+        now = time.monotonic()
+        if _look(cur) != _look(last):
+            since = now
+        last = cur
+        if now - since >= hold:
+            return last, True
+        if now - start >= limit:
+            return last, False
+
+
+def _dump_ui(run: Path, rec: dict, posture: str | None, filename: str, screen: str, state: str) -> Path:
+    folder = run / "ax" / (rec.get("dir") or slug(rec["name"]))
+    if posture:
+        folder = folder / posture
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / filename
+    out.unlink(missing_ok=True)  # 이전 목록이 남아 새 목록처럼 보이지 않게
+    out.write_text(json.dumps({
+        "device": rec["name"], "udid": rec["udid"], "posture": posture, "screen": screen, "state": state,
+        "frame_unit": "pt [x, y, width, height]", "elements": ui_elements(rec["udid"]),
+    }, ensure_ascii=False, indent=1))
+    return out
+
+
+def ui_tap(run: Path, udid: str, key: str, value: str, kind: str | None = None, expect: str | None = None) -> None:
+    """요소 하나를 누르고 화면이 정말 바뀌었는지 확인한다. expect가 있으면 누르기 전에는 없던 그 이름·식별자가 보일 때까지 기다린다.
+    저절로 바뀌는 화면을 누른 결과로 보지 않게, 요소가 나타나고 화면이 멈춘 뒤에 누르기 전 모습을 잡는다."""
+    axe_require()
+    _own_device(run, udid)
+
+    def shows(els: list[dict]) -> bool:
+        return any(expect in (e["label"], e["id"]) for e in els)
+
+    for _ in range(10):  # 아직 안 보이면 기다린다. 끝까지 없으면 AXe가 아래에서 알려 준다
+        if any(e[key] == value and kind in (None, e["type"]) for e in ui_elements(udid)):
+            break
+        time.sleep(0.5)
+    els, stable = _settled(udid, 0.5 if expect else 1.2, 5)  # expect가 없으면 1초마다 바뀌는 타이머도 걸러야 한다
+    if expect and shows(els):
+        raise DRError(f"'{expect}'은(는) 누르기 전부터 보여 도착을 확인할 수 없습니다 — 도착 화면에만 있는 이름·식별자를 쓰세요(누르지 않음)", 2)
+    if not stable and not expect:
+        raise DRError("화면이 계속 바뀌어 누른 결과를 확인할 수 없습니다 — --expect를 붙이세요(누르지 않음)")
+    before = _look(els)
+    axe(udid, "tap", f"--{key}={value}", *([f"--element-type={kind}"] if kind else []))
+    cur, start = None, time.monotonic()
+    for _ in range(12):
+        time.sleep(0.4)
+        cur = None
+        with contextlib.suppress(DRError):  # 시간 초과 포함. 눌린 뒤다 — 못 읽었다고 "안 눌림"으로 끝내지 않는다
+            cur = ui_elements(udid)
+        if cur is not None and (shows(cur) if expect else _look(cur) != before):
+            with contextlib.suppress(DRError):
+                _settled(udid, 0.4, 4)
+            return
+        if time.monotonic() - start > 60:
+            break
+    if cur is None:
+        raise DRError("눌렀지만 화면을 읽지 못해 결과를 모릅니다 — 다시 누르기 전에 ui list나 스크린샷으로 지금 화면을 확인하세요")
+    if _look(cur) == before:
+        raise DRError("눌렀지만 화면이 그대로입니다 — 이미 그 화면이거나 탭이 듣지 않았습니다")
+    raise DRError(f"눌러서 화면은 바뀌었지만 '{expect}'이(가) 보이지 않습니다 — 지금 화면을 확인하세요")
+
+
+def ui_scroll(run: Path, udid: str, target: str | None, inside: str | None, direction: str) -> None:
+    axe_require()
+    _own_device(run, udid)
+    if direction not in ("up", "down", "left", "right"):
+        raise DRError(f"모르는 방향: {direction} (up, down, left, right)", 2)
+    gesture = ["gesture", f"scroll-{direction}", *([f"--inside-id={inside}"] if inside else [])]
+    if target:
+        axe(udid, *gesture, target, timeout=120)
+        _settled(udid, 0.4, 4)
+        return
+    last = _look(_settled(udid, 0.4, 4)[0])
+    for i in range(30):
+        axe(udid, *gesture, "--distance", "0.6")
+        cur = _look(_settled(udid, 0.4, 4)[0])
+        if cur == last:
+            if i == 0:
+                raise DRError("움직이지 않음 — 내용이 한 화면에 다 들어가거나 이미 끝이면 정상입니다. 아니면 --inside-id로 스크롤할 목록을 지정하세요")
+            return
+        last = cur
+    raise DRError("30번 스크롤해도 끝나지 않습니다")
+
+
 # ---------------------------------------------------------------- 촬영
 
 def _wait_ui(udid: str, settle_ms: int) -> None:
-    mbm = os.environ.get("DR_MOBILEBUILDMCP") or shutil.which("mobilebuildmcp")
-    if mbm and os.environ.get("DR_NO_WAIT_UI") != "1":
-        try:
-            cp = run_cmd([mbm, "ui-automation", "wait-for-ui", "--simulator-id", udid, "--predicate", "settled",
-                          "--settled-duration-ms", str(settle_ms), "--timeout-ms", "8000", "--output", "json"],
-                         timeout=60, check=False)
-            if cp.returncode == 0:
-                return
-        except DRError:
-            pass  # 시간 초과 등은 정해진 시간 기다리기로 대신한다
+    """화면 요소가 settle_ms 동안 그대로일 때까지(최대 8초) 기다린다. 모드 전환 애니메이션은 요소에 드러나지 않으므로
+    적어도 settle_ms는 기다린다. AXe가 없거나 읽지 못하면 정해진 시간만 기다린다."""
+    if os.environ.get("DR_NO_WAIT_UI") != "1" and axe_version():
+        with contextlib.suppress(DRError):
+            _settled(udid, settle_ms / 1000)
+            return
     time.sleep(settle_ms / 1000)
 
 
@@ -604,6 +809,7 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
     name = f"{slug(screen)}-{slug(state)}"
     index = run / "shots" / "index.jsonl"
     write_lock = threading.Lock()
+    ax_mode = next((m for m in modes if m != "ax"), None)  # 요소 목록은 기본 글자 크기에서 한 번만
 
     def record(item: dict) -> None:
         with write_lock, open(index, "a") as f:
@@ -638,6 +844,11 @@ def shot(run: Path, screen: str, state: str, modes: list[str], udids: list[str] 
                 except DRError as e:
                     item["ok"] = False
                     item["error"] = str(e)[:200]
+                if m == ax_mode and item["ok"] and axe_version():
+                    try:
+                        item["ax"] = str(_dump_ui(run, rec, posture, f"{name}.json", screen, state).relative_to(run))
+                    except (DRError, OSError) as e:  # 요소 목록은 덤이다 — 사진까지 실패로 만들지 않는다
+                        item["ax_error"] = str(e)[:200]
                 results.append(item)
                 record(item)
         finally:
@@ -735,7 +946,7 @@ def _jxa(device_name: str, action: str, arg: str = "") -> subprocess.CompletedPr
 
 def _foldable_name(udid: str, unique: bool = True) -> str:
     """Device Hub는 기기를 이름으로만 찾을 수 있다 — 이름이 같은 기기가 여럿이면 다른 기기를 누를 수 있어 거부한다.
-    hinge는 UDID로 기기를 정하므로 unique=False로 부른다."""
+    AXe는 UDID로 기기를 정하므로 unique=False로 부른다."""
     devs = list_devices()
     me = next((d for d in devs if d["udid"] == udid), None)
     if not me:
@@ -805,136 +1016,93 @@ def _rotate_to(run: Path, udid: str, name: str, want: int) -> None:
     raise DRError("안쪽 화면 방향을 맞추지 못했습니다")
 
 
-# ---------------------------------------------------------------- Duo 자세 — hinge (HID 이벤트)
-
-def _hinge_bin() -> str | None:
-    return os.environ.get("DR_HINGE") or shutil.which("hinge")
-
-
-def _hinge_version(binary: str) -> tuple[int, int, int] | None:
-    try:
-        cp = run_cmd([binary, "--version"], timeout=20, check=False)
-    except (OSError, DRError):
-        return None
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", cp.stdout or "")
-    return tuple(int(x) for x in m.groups()) if cp.returncode == 0 and m else None  # type: ignore[return-value]
-
+# ---------------------------------------------------------------- Duo 자세 — AXe (HID 이벤트)
 
 def duo_backend() -> tuple[str, str]:
-    """("hinge", 버전) 또는 ("devicehub", ""). DR_DUO_BACKEND=auto(기본)면 쓸 수 있는 hinge가 있을 때 hinge."""
+    """("axe", 버전) 또는 ("devicehub", ""). DR_DUO_BACKEND=auto(기본)면 쓸 수 있는 AXe가 있을 때 axe."""
     want = os.environ.get("DR_DUO_BACKEND", "auto") or "auto"
-    if want not in ("auto", "hinge", "devicehub"):
-        raise DRError(f"DR_DUO_BACKEND는 auto·hinge·devicehub 중 하나입니다: {want}", 2)
-    if want == "devicehub":
-        return "devicehub", ""
-    binary = _hinge_bin()
-    ver = _hinge_version(binary) if binary else None
-    if ver is not None and ver >= HINGE_MIN:
-        return "hinge", ".".join(map(str, ver))
-    if want == "hinge":
-        why = ("hinge를 찾지 못했습니다" if not binary else
-               "hinge 버전을 읽지 못했습니다" if ver is None else
-               f"hinge {'.'.join(map(str, ver))} — {'.'.join(map(str, HINGE_MIN))} 이상이 필요합니다")
-        raise DRError(f"{why} (설치: brew install artemnovichkov/tap/hinge · Device Hub로 하려면 DR_DUO_BACKEND=devicehub)", 5)
-    return "devicehub", ""
+    if want not in ("auto", "axe", "devicehub"):
+        hint = " — hinge 지원은 workflow 4.0.0에서 빠졌습니다" if want == "hinge" else ""
+        raise DRError(f"DR_DUO_BACKEND는 auto·axe·devicehub 중 하나입니다: {want}{hint}", 2)
+    if want == "axe":
+        return "axe", axe_require()
+    ver = axe_version() if want == "auto" else None
+    return ("axe", ver) if ver else ("devicehub", "")
 
 
-def _hinge(udid: str, *args: str) -> subprocess.CompletedProcess:
-    binary = _hinge_bin() or "hinge"
+def _axe_active(udid: str) -> tuple[str, str] | None:
+    """UI가 떠 있는 화면의 (simctl 이름, 방향). 접거나 도는 중이라 모르면 None."""
     try:
-        cp = run_cmd([binary, "-d", udid, *args], timeout=60, check=False)
-    except OSError as e:
-        raise DRError(f"hinge를 실행하지 못했습니다: {e}") from e
-    if cp.returncode != 0:
-        raise DRError(f"hinge {' '.join(args)} 실패: {(cp.stderr or cp.stdout).strip()[:300]}")
-    return cp
-
-
-def _hinge_wait() -> None:
-    time.sleep(float(os.environ.get("DR_POSTURE_WAIT", "1")))
-
-
-def _hinge_move(udid: str, target: int) -> None:
-    """경첩을 target°로. 지금 각도에서 0.5초에 걸쳐 옮긴 뒤 target을 다시 보내 CoreMotion으로 확인한다
-    (iOS 27.1 런타임은 닫힘↔펼침을 한 번에 바꾸면 화면 전환이 멈춘다 — duoctl README)."""
-    cur = None
-    with contextlib.suppress(DRError, ValueError):
-        cur = float(_hinge(udid, "get").stdout.strip())
-    if cur is not None and abs(cur - target) > 1:
-        _hinge(udid, "sweep", f"{cur:.1f}", str(target), "0.5")
-    _hinge(udid, "set", str(target))
-
-
-def _hinge_active(udid: str) -> str | None:
-    """UI가 떠 있는 화면의 simctl 이름(primary·primary-1). 모르면 None."""
-    try:
-        data = json.loads(_hinge(udid, "posture", "--json").stdout)
-    except (DRError, ValueError):
+        act = axe(udid, "displays")["activeScreen"]
+        return AXE_DISPLAYS[act["role"]], str(act["orientation"])
+    except (DRError, KeyError, TypeError):
         return None
-    return HINGE_DISPLAYS.get(str(data.get("activeDisplay"))) if isinstance(data, dict) else None
 
 
-def _hinge_wait_active(udid: str, want: str) -> None:
-    """화면 전환은 경첩보다 늦게(최대 3초) 따라온다 — 원하는 화면이 켜질 때까지 기다린다."""
+def _axe_wait_active(udid: str, want: str) -> None:
+    """화면 전환은 경첩보다 늦게(실측 최대 4.6초) 따라온다 — hinge set이 끝났어도 원하는 화면이 켜질 때까지 기다린다."""
     got = None
-    for i in range(8):
-        got = _hinge_active(udid)
-        if got == want:
+    for i in range(10):
+        got = _axe_active(udid)
+        if got and got[0] == want:
             return
-        if i < 7:
+        if i < 9:
             time.sleep(1)
-    raise DRError(f"{want} 화면이 켜지지 않았습니다(지금: {got or '알 수 없음'}) — 자세를 확인하고 다시 하세요")
+    raise DRError(f"{want} 화면이 켜지지 않았습니다(지금: {got[0] if got else '알 수 없음'}) — 자세를 확인하고 다시 하세요"
+                  " (계속되면 DR_DUO_BACKEND=devicehub)")
 
 
-def _hinge_rotate_to(run: Path, udid: str, want: int) -> None:
-    """펼친 상태에서 안쪽 화면을 가로(0)·세로(1)로. orient를 차례로 보내고 찍은 이미지로 확인한다."""
-    if _inner_orientation(run, udid) == want:
-        return
-    for o in HINGE_ORIENTS:
-        _hinge(udid, "orient", o)
-        _hinge_wait()
+def _axe_hinge(udid: str, degrees: int, want: str) -> None:
+    try:
+        axe(udid, "hinge", "set", str(degrees))
+    except AxeError as e:
+        if e.axe_code != "screensDidNotSettle":  # 각도는 맞고 화면 전환만 늦은 경우 — 아래에서 기다린다
+            raise
+    _axe_wait_active(udid, want)
+
+
+def _axe_rotate_to(run: Path, udid: str, want: int) -> None:
+    """펼친 상태에서 안쪽 화면을 가로(0)·세로(1)로. 세로로는 왼쪽, 가로로는 오른쪽으로만 돌려 늘 같은 두 방향을 오간다."""
+    for i in range(3):
         if _inner_orientation(run, udid) == want:
             return
+        if i < 2:
+            axe(udid, "rotate", "left" if want else "right")
     raise DRError("안쪽 화면 방향을 맞추지 못했습니다")
 
 
-def _duo_set_hinge(run: Path, udid: str, posture: str) -> str:
+def _duo_set_axe(run: Path, udid: str, posture: str) -> str:
     _own_device(run, udid)
     _foldable_name(udid, unique=False)
-    _hinge_move(udid, 180)
+    _axe_hinge(udid, 180, "primary-1")
     if posture == "closed":
-        _hinge_rotate_to(run, udid, 0)  # Device Hub 방식과 같이 안쪽 가로에서 닫아야 바깥이 세로로 뜬다
-        _hinge_move(udid, 0)
-        _hinge_wait_active(udid, "primary")
+        _axe_rotate_to(run, udid, 0)  # Device Hub 방식과 같이 안쪽 가로에서 닫아야 바깥이 세로로 뜬다
+        _axe_hinge(udid, 0, "primary")
         if _stable_orientation(run, udid, "primary") == 0:
             raise DRError("닫힘 뒤 바깥 화면이 가로입니다 — 자세를 확인하고 다시 하세요")
         return "primary"
-    _hinge_rotate_to(run, udid, 1 if posture.startswith("rot") else 0)
+    _axe_rotate_to(run, udid, 1 if posture.startswith("rot") else 0)
     if posture.endswith("half"):
-        _hinge_move(udid, HINGE_HALF)
-    _hinge_wait_active(udid, "primary-1")
+        _axe_hinge(udid, DUO_HALF, "primary-1")
     return "primary-1"
 
 
 def duo_check(udid: str) -> list[str]:
-    """자세를 바꿀 준비가 됐는지 본다. 첫 줄은 "backend: hinge <버전>" 또는 "backend: devicehub", 그 뒤는 Device Hub 버튼."""
+    """자세를 바꿀 준비가 됐는지 본다. 첫 줄은 "backend: axe <버전>" 또는 "backend: devicehub", 그 뒤는 Device Hub 버튼."""
     backend, ver = duo_backend()
-    if backend == "hinge":
+    if backend == "axe":
         _foldable_name(udid, unique=False)
-        try:
-            json.loads(_hinge(udid, "posture", "--json").stdout)
-        except ValueError as e:
-            raise DRError(f"hinge posture 출력을 읽지 못했습니다: {e}") from e
-        return [f"backend: hinge {ver}"]
+        axe(udid, "hinge", "read")
+        return [f"backend: axe {ver}"]
     return ["backend: devicehub"] + duo_buttons(udid)
 
 
 def duo_set(run: Path, udid: str, posture: str) -> str:
-    """자세를 바꾸고 찍을 display 이름을 돌려준다. Device Hub 방식은 창이 하나라 전역 잠금을 건다(hinge는 기기마다 따로)."""
+    """자세를 바꾸고 찍을 display 이름을 돌려준다. Device Hub 방식은 창이 하나라 전역 잠금을 건다(AXe는 기기마다 따로)."""
     if posture not in POSTURES:
         raise DRError(f"모르는 자세: {posture}", 2)
-    if duo_backend()[0] == "hinge":
-        return _duo_set_hinge(run, udid, posture)
+    if duo_backend()[0] == "axe":
+        return _duo_set_axe(run, udid, posture)
     _own_device(run, udid)
     name = _foldable_name(udid)
     acquire_lock("devicehub")
@@ -961,10 +1129,10 @@ def duo_set(run: Path, udid: str, posture: str) -> str:
 def duo_restore(run: Path, udid: str) -> None:
     """처음 자세는 알 수 없으므로 "펼침 + 안쪽 가로"로 돌린다."""
     _own_device(run, udid)
-    if duo_backend()[0] == "hinge":
+    if duo_backend()[0] == "axe":
         _foldable_name(udid, unique=False)
-        _hinge_move(udid, 180)
-        _hinge_rotate_to(run, udid, 0)
+        _axe_hinge(udid, 180, "primary-1")
+        _axe_rotate_to(run, udid, 0)
         return
     name = _foldable_name(udid)
     acquire_lock("devicehub")
@@ -1034,6 +1202,26 @@ def _opts(args: list[str]) -> tuple[list[str], dict[str, str]]:
         else:
             pos.append(a)
     return pos, opts
+
+
+UI_OPTS = {  # ui 하위 명령 → (값이 있어야 하는 옵션, 값이 없는 옵션)
+    "check": ((), ()),
+    "list": ((), ("all",)),
+    "tap": (("id", "label", "type", "expect"), ()),
+    "scroll": (("to-id", "to-label", "inside-id", "direction"), ("to-end",)),
+}
+
+
+def _check_ui_opts(sub: str, args: list[str]) -> None:
+    """빠진 값이나 오타 난 옵션으로 엉뚱한 요소를 누르거나 도착 확인을 건너뛰지 않게 한다."""
+    valued, flags = UI_OPTS.get(sub, ((), ()))
+    for a in args:
+        if a.startswith("--"):
+            k, eq, _ = a[2:].partition("=")
+            if k not in valued + flags:
+                raise DRError(f"ui {sub}: 모르는 옵션 --{k}", 2)
+            if bool(eq) != (k in valued):
+                raise DRError(f"ui {sub}: --{k}는 " + (f"값이 필요합니다(--{k}=<값>)" if k in valued else "값을 받지 않습니다"), 2)
 
 
 def _run_path(p: str) -> Path:
@@ -1108,7 +1296,32 @@ def main(argv: list[str]) -> int:
                 mark = "찍음" if it["ok"] else "실패"
                 size = f" {it.get('width')}×{it.get('height')}" if it["ok"] else f" — {it.get('error')}"
                 print(f"{mark} {it['file']}{size}")
+                if it.get("ax_error"):
+                    print(f"요소 목록 실패 {it['file']} — {it['ax_error']}", file=sys.stderr)
             return 0 if all(it["ok"] for it in res) else 1
+        elif cmd == "ui":
+            sub = pos[0] if pos else ""
+            if sub in UI_OPTS:
+                _check_ui_opts(sub, rest)
+            if sub == "check" and len(pos) == 1:
+                print(f"axe {axe_require()}")
+            elif sub == "list" and len(pos) == 3:
+                axe_require()
+                _own_device(_run_path(pos[1]), pos[2])
+                for e in ui_elements(pos[2]):
+                    if "all" in opts or e["type"] not in ("StaticText", "Image", "Application", "Group"):
+                        print("\t".join((e["type"], e["label"], e["id"], e["value"], ",".join(f"{v:g}" for v in e["frame"]))))
+            elif sub == "tap" and len(pos) == 3 and ("id" in opts) != ("label" in opts):
+                key = "id" if "id" in opts else "label"
+                ui_tap(_run_path(pos[1]), pos[2], key, opts[key], opts.get("type"), opts.get("expect"))
+                print("누름 — 도착 확인함" if "expect" in opts else "누름 — 화면이 바뀜(도착 화면은 확인하지 않음)")
+            elif sub == "scroll" and len(pos) == 3 and len(opts.keys() & {"to-id", "to-label", "to-end"}) == 1:
+                key = "id" if "to-id" in opts else "label"
+                target = None if "to-end" in opts else f"--until-{key}={opts[f'to-{key}']}"
+                ui_scroll(_run_path(pos[1]), pos[2], target, opts.get("inside-id"), opts.get("direction", "up"))
+                print("보임" if target else "끝")
+            else:
+                raise DRError("ui check | list <실행 폴더> <UDID> | tap <실행 폴더> <UDID> --id=|--label= | scroll <실행 폴더> <UDID> --to-id=|--to-label=|--to-end", 2)
         elif cmd == "duo":
             if not pos:
                 raise DRError("duo check|buttons|set|restore ...", 2)
@@ -1117,7 +1330,7 @@ def main(argv: list[str]) -> int:
                 if sub == "check":
                     lines = duo_check(pos[1])
                     print(lines[0])
-                    if lines[0].startswith("backend: hinge"):
+                    if lines[0].startswith("backend: axe"):
                         return 0
                     btns = lines[1:]
                 else:
