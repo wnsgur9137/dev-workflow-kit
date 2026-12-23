@@ -7,6 +7,8 @@ date: 2026-12-17
 
 # ADR-012 design-review 화면 검토
 
+> [!note] 결정 6의 MobileBuildMCP 역할(빌드·화면 이동·안정 대기·요소 목록)과 E3의 데우기는 [[ADR-015 design-review AXe]]로 대체됐다(2026-12-23, workflow 4.0.0).
+
 상위: [[Home]] · 관련: [[design-review]] · 계획: [[design-review 계획]]
 
 ## 맥락
