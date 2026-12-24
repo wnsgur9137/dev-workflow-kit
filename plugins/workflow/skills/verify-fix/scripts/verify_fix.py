@@ -649,7 +649,7 @@ def scroll_bars(page: list[dict]) -> list[dict]:
     out = {}
     app = next((e["frame"] for e in page if e["type"] == "Application"), None)
     right, bottom = app[2:] if app else (0, 0)
-    if app and min(right, bottom) > 0.6 * max(right, bottom):  # 펼친 Duo는 앱의 가로·세로가 뒤바뀌어 올 수 있다(iPhone은 0.5 아래)
+    if app and min(right, bottom) > 0.6 * max(right, bottom):  # 펼친 Duo는 앱의 가로·세로가 뒤바뀌어 올 수 있다(iPhone은 0.6 아래)
         right = bottom = max(right, bottom)
     for e in page:
         at, n = re.fullmatch(r"(\d+)\s*%", e["value"]), re.search(r"\d+", re.sub(r"(?<=\d)[.,\s](?=\d{3})", "", e["label"]))
