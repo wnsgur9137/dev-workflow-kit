@@ -207,8 +207,9 @@ def resolve(specs: list[str], devices: list[dict] | None = None) -> list[dict]:
 
 # ---------------------------------------------------------------- 실행 폴더·보관
 
-def make_rundir(repo: str) -> Path:
-    base = state_root() / slug(repo)
+def make_rundir(repo: str, root: Path | None = None, subs: tuple[str, ...] = ("shots", "ax", "sheets")) -> Path:
+    """root는 실행 폴더의 뿌리(기본 state_root()). 기기 잠금은 root와 관계없이 늘 state_root()에 둔다."""
+    base = (root or state_root()) / slug(repo)
     base.mkdir(parents=True, exist_ok=True)
     stamp = now().strftime("%Y%m%d-%H%M")
     path = base / stamp
@@ -220,12 +221,12 @@ def make_rundir(repo: str) -> Path:
         except FileExistsError:
             n += 1
             path = base / f"{stamp}-{n}"
-    for sub in ("shots", "ax", "sheets"):
+    for sub in subs:
         (path / sub).mkdir()
     return path
 
 
-def cleanup(days: int | None = None) -> list[str]:
+def cleanup(days: int | None = None, root: Path | None = None) -> list[str]:
     """이름의 시각이 보관 기간을 넘은 실행 폴더를 지운다. 링크·이름 형식이 다른 것은 건드리지 않는다."""
     if days is None:
         try:
@@ -234,7 +235,7 @@ def cleanup(days: int | None = None) -> list[str]:
             days = RETENTION_DAYS_DEFAULT  # 잘못된 값으로 실행 폴더 만들기까지 막지 않는다
     if days <= 0:
         return []
-    root = state_root()
+    root = root or state_root()
     if not root.is_dir() or root.is_symlink():
         return []
     limit = now() - dt.timedelta(days=days)
