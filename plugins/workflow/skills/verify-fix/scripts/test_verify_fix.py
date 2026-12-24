@@ -1,0 +1,661 @@
+#!/usr/bin/env python3
+"""verify_fix.py 동작 테스트. 시뮬레이터·AXe는 가짜로 바꿔 기기 없이 돈다(git만 진짜를 쓴다).
+
+실행: python3 -m unittest discover -s plugins/workflow/skills/verify-fix/scripts -v
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import io
+import itertools
+import json
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_fix as vf  # noqa: E402
+
+dr = vf.dr
+UDID = "SIM-1"
+
+
+def el(label="", id="", type="StaticText", value="", enabled=True, y=100.0):
+    return {"type": type, "label": label, "id": id, "value": value, "enabled": enabled, "frame": [0.0, y, 100.0, 20.0]}
+
+
+APP = {"type": "Application", "label": "App", "id": "", "value": "", "enabled": True, "frame": [0.0, 0.0, 400.0, 250.0]}
+DEAD = {"type": "Application", "label": "", "id": "", "value": "", "enabled": True, "frame": [0.0, 0.0, 0.0, 0.0]}
+
+CLAIM = {"id": "C1", "text": "지우면 사라진다", "steps": [{"tap": "열기", "expect": "목록"}], "on_screen": "목록",
+         "symptom": [{"exists": {"id": "x"}}], "expected": [{"absent": {"id": "x"}}]}
+
+
+def claim(**kw):
+    c = copy.deepcopy(CLAIM)
+    c.update(kw)
+    return {k: v for k, v in c.items() if v is not None}
+
+
+class FakeApp:
+    """화면이 home → list로 가는 앱. rows는 목록 전체, 한 번에 3줄만 보인다."""
+
+    def __init__(self, rows, crash_on=None, hang_on=None, stuck=False):
+        self.stuck = stuck  # 스크롤이 막힘
+        self.rows, self.crash_on, self.hang_on = rows, crash_on, hang_on
+
+
+class FakeDevice:
+    def __init__(self):
+        self.apps: dict[str, FakeApp] = {}
+        self.calls: list[tuple] = []
+        self.now = 0.0
+        self.app = None
+        self.up = False
+        self.screen = "home"
+        self.pos = 0
+        self.ignore_taps = False
+        self.start = 0        # 목록에 들어갔을 때의 위치
+        self.up_works = True
+        self.toast_until = 0  # 이 시각까지 알림이 떠 있다
+        self.title_moves = False
+        self.stride = 2  # 한 번에 넘어가는 줄 수. 0이면 미는 자리가 목록이 아닌 것
+
+    def sleep(self, s):
+        self.now += s
+
+    def simctl(self, *a, timeout=0, check=True):
+        self.calls.append(a)
+        out = ""
+        if a[0] == "install":
+            self.app = self.apps[Path(a[2]).parent.name]
+            self.up = False
+        elif a[0] == "terminate":
+            self.up = False
+        elif a[:2] == ("io", UDID):
+            Path(a[3]).write_bytes(b"png")
+        elif a[0] == "list" and a[1] == "runtimes":
+            types = [{"name": n, "identifier": n} for n in ("iPhone 17 Pro", "iPhone 18", "iPhone 18 Pro", "iPhone 18 Pro Max", "iPhone Duo")]
+            out = json.dumps({"runtimes": [
+                {"identifier": "x.iOS-26-0", "version": "26.0", "supportedDeviceTypes": types[:1]},
+                {"identifier": "x.iOS-27-2", "version": "27.2", "supportedDeviceTypes": types}]})
+        elif a[0] == "create":
+            out = "NEW-SIM\n"
+        return subprocess.CompletedProcess(a, 0, out, "")
+
+    def run_cmd(self, cmd, timeout=0, check=True):
+        if "launch" in cmd:
+            self.up, self.screen, self.pos = True, "home", 0
+            self.hit("launch")
+            return subprocess.CompletedProcess(cmd, 0, "b: 42\n", "")
+        if cmd[0] == "ps":
+            return subprocess.CompletedProcess(cmd, 0 if self.up else 1, "S /x/Exe\n" if self.up else "", "")
+        return REAL_RUN(cmd, timeout=timeout or 60, check=check)
+
+    def hit(self, what):
+        if self.app.crash_on == what:
+            self.up = False
+
+    def axe(self, udid, *a, timeout=0):
+        self.calls.append(a)
+        if a[0] == "tap" and not self.ignore_taps:
+            self.screen, self.pos = "list", self.start
+            self.hit("open")
+        elif a[0] == "gesture" and self.screen == "list" and not self.app.stuck:
+            top = max(0, len(self.app.rows) - 3)
+            self.pos = min(top, self.pos + self.stride) if a[1] == "scroll-up" else max(0, self.pos - self.stride * self.up_works)
+
+    def ui(self, udid):
+        self.now += 0.1
+        if not self.up:
+            return [el("홈 화면 아이콘")]
+        if self.screen == "list" and self.app.hang_on == "open":
+            return [DEAD]
+        if self.screen == "home":
+            return [APP, el("열기", type="Button")]
+        extra = [el("지웠습니다", y=230)] if self.now < self.toast_until else []
+        extra += [el("큰 제목", y=60 if self.pos else 90)] if self.title_moves else []
+        return [APP, el("목록", y=20)] + extra + [el(f"줄 {r}", id=r, y=100 + 50 * i) for i, r in enumerate(self.app.rows[self.pos:self.pos + 3])]
+
+
+REAL_RUN = dr.run_cmd
+REAL_CLIP = vf.clip_save, vf.clip_restore
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        self.dev = FakeDevice()
+        env = {"VF_STATE_DIR": str(self.root / "vf"), "DR_STATE_DIR": str(self.root / "dr"), "DR_AXE": "/fake/axe"}
+        devices = [{"udid": UDID, "name": vf.SIM_NAME, "runtime": "27.2", "state": "Shutdown", "family": "iPhone", "displays": [], "foldable": False}]
+        self.clip = []  # 테스트가 진짜 Mac 클립보드를 건드리지 않게 한다
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(vf, "clip_save", lambda: self.clip.append("save") or ["원래"]),
+                  mock.patch.object(vf, "clip_restore", lambda items, text: self.clip.append((items, text)) or True), mock.patch.object(dr, "simctl", self.dev.simctl),
+                  mock.patch.object(dr, "run_cmd", self.dev.run_cmd), mock.patch.object(dr, "axe", self.dev.axe),
+                  mock.patch.object(dr, "ui_elements", self.dev.ui), mock.patch.object(dr, "axe_require", lambda: "2.3.0"),
+                  mock.patch.object(dr, "list_devices", lambda: devices),
+                  mock.patch.object(vf, "sleep", self.dev.sleep), mock.patch.object(vf, "clock", lambda: self.dev.now)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.devices = devices
+
+    def cli(self, *a):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = vf.main([str(x) for x in a])
+        return rc, out.getvalue(), err.getvalue()
+
+    def make_app(self, name, content):
+        app = self.root / name / "X.app"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "b", "CFBundleExecutable": "Exe"}))
+        (app / "Exe").write_text(content)
+        return app
+
+    def ready(self, before: FakeApp, after: FakeApp, claims) -> Path:
+        vf.root().mkdir(parents=True, exist_ok=True)
+        vf.write_json(vf.sims_file(), {"sims": {UDID: {"type": "iPhone 18 Pro", "runtime": "27.2"}}})
+        run = Path(self.cli("rundir", "o/r")[1].strip())
+        self.assertEqual(self.cli("begin", run, UDID)[0], 0)
+        self.dev.apps = {"before": before, "after": after}
+        src = self.root / "src"
+        if not src.exists():
+            subprocess.run(["git", "init", "-q", str(src)], check=True)
+            subprocess.run(["git", "-C", str(src), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "1", "--allow-empty"], check=True)
+        vf.write_json(run / "code.json", {"repo": str(src), "code": vf.code_hash(src)})
+        for side in vf.SIDES:
+            self.assertEqual(self.cli("app", run, side, self.make_app(f"{run.name}-{side}", side))[0], 0)
+        vf.write_json(run / "scenario.json", {"claims": claims})
+        return run
+
+    def verdict(self, before, after, claims, *opts):
+        run = self.ready(before, after, claims)
+        rc, out, err = self.cli("run", run, *opts)
+        self.assertEqual(rc, 0, err)
+        res = self.cli("verdict", run)[:2]
+        self.assertEqual(self.cli("finish", run)[0], 0)
+        return (*res, run)
+
+
+GOOD, BUG = ["a", "b", "c", "d", "e", "f"], ["a", "b", "c", "d", "e", "f", "x"]
+
+
+class EndToEnd(Base):
+    def test_fixed(self):
+        rc, out, _ = self.verdict(FakeApp(["x", *GOOD]), FakeApp(GOOD), [claim()])
+        self.assertEqual(rc, 0)
+        self.assertIn("✅ 고쳐짐", out)
+
+    def test_item_moved_below_the_fold_is_not_fixed(self):
+        rc, out, _ = self.verdict(FakeApp(["x", *GOOD]), FakeApp(BUG), [claim()])
+        self.assertEqual(rc, 1)
+        self.assertIn("❌ 안 고쳐짐", out)
+
+    def test_never_reproduced(self):
+        rc, out, _ = self.verdict(FakeApp(GOOD), FakeApp(GOOD), [claim()])
+        self.assertEqual(rc, 3)
+        self.assertIn("재현 안 됨", out)
+
+    def test_newly_broken(self):
+        rc, out, _ = self.verdict(FakeApp(GOOD), FakeApp(BUG), [claim()])
+        self.assertEqual(rc, 1)
+        self.assertIn("새로 깨짐", out)
+
+    def test_crash_shows_home_screen_but_is_not_absent(self):
+        rc, out, _ = self.verdict(FakeApp(BUG), FakeApp(GOOD, crash_on="open"), [claim(steps=[{"tap": "열기"}])])
+        self.assertEqual(rc, 1)
+        self.assertIn("다른 문제: 수정 후 앱이 꺼짐", out)
+
+    def test_hang_is_not_absent(self):
+        rc, out, _ = self.verdict(FakeApp(BUG), FakeApp(GOOD, hang_on="open"), [claim()])
+        self.assertEqual(rc, 1)
+        self.assertIn("다른 문제: 수정 후 앱이 멈춤", out)
+
+    def test_hang_that_times_out_is_a_hang(self):
+        real, slow = self.dev.ui, []
+
+        def ui(u):
+            if self.dev.up and self.dev.screen == "list" and self.dev.app is self.dev.apps["after"]:
+                raise vf.DRError("시간 초과(60초)")
+            self.dev.now += 20 if slow and not self.dev.up else 0
+            return real(u)
+        with mock.patch.object(dr, "ui_elements", ui):
+            rc, out, _ = self.verdict(FakeApp(BUG), FakeApp(GOOD), [claim()])
+            self.assertEqual((rc, "다른 문제: 수정 후 앱이 멈춤" in out), (1, True))
+            slow.append(1)  # 앱을 꺼도 느리면 시뮬레이터 탓
+            self.assertEqual(self.verdict(FakeApp(BUG), FakeApp(GOOD), [claim()])[0], 3)
+
+    def test_wrong_screen_is_unknown(self):
+        rc, out, _ = self.verdict(FakeApp(BUG), FakeApp(GOOD), [claim(steps=[])])
+        self.assertEqual(rc, 3)
+        self.assertIn("확인 못 함", out)
+
+    def test_wrong_symptom_is_unknown(self):
+        rc, out, _ = self.verdict(FakeApp(BUG), FakeApp(GOOD), [claim(symptom=[{"exists": {"id": "zzz"}}])])
+        self.assertEqual(rc, 3)
+        self.assertIn("증상을 잘못 적었을 수 있음", out)
+
+    def test_crash_bug_fixed_and_crash_elsewhere(self):
+        c = claim(steps=[{"tap": "열기"}], symptom=[{"alive": False}], expected=[{"alive": True}])
+        rc, out, _ = self.verdict(FakeApp(GOOD, crash_on="open"), FakeApp(GOOD), [c])
+        self.assertEqual((rc, "✅ 고쳐짐" in out), (0, True))
+        rc, out, _ = self.verdict(FakeApp(GOOD, crash_on="launch"), FakeApp(GOOD), [c])
+        self.assertEqual((rc, "확인 못 함" in out), (3, True))
+
+    def test_new_and_no_before(self):
+        c = claim(symptom=None)
+        self.assertIn("✅ 동작함", self.verdict(FakeApp(BUG), FakeApp(GOOD), [c], "--new")[1])
+        rc, out, _ = self.verdict(FakeApp(BUG), FakeApp(GOOD), [claim()], "--no-before")
+        self.assertEqual((rc, "동작함(재현 안 함)" in out), (3, True))
+
+    def test_same_steps_share_one_visit_but_look_only_does_not_lend_unscanned_screen(self):
+        around = {"id": "C2", "text": "나머지는 남는다", "kind": "around", "steps": CLAIM["steps"], "on_screen": "목록",
+                  "expected": [{"exists": {"id": "f"}}]}
+        _, _, run = self.verdict(FakeApp(["x", *GOOD]), FakeApp(GOOD), [claim(), around])
+        self.assertEqual([p.name for p in (run / "runs").iterdir()], ["C1"])
+        look = claim(id="L", symptom=[{"look": "빨간가?"}], expected=[{"look": "초록인가?"}])
+        self.assertNotEqual(vf.visit_key(look), vf.visit_key(claim()))
+
+    def test_look_must_be_answered(self):
+        run = self.ready(FakeApp(GOOD), FakeApp(GOOD), [claim(symptom=[{"look": "빨간가?"}], expected=[{"look": "초록인가?"}])])
+        self.cli("run", run)
+        self.assertEqual(self.cli("verdict", run)[0], 2)
+        for side, n, name in itertools.product(vf.SIDES, (1, 2), ("symptom", "expected")):
+            yes = (side == "before") == (name == "symptom")
+            self.assertEqual(self.cli("look", run, f"C1/{side}/{n}/{name}/0", "yes" if yes else "no", "색을", "봄")[0], 0)
+        rc, out, _ = self.cli("verdict", run)
+        self.assertEqual(rc, 0)
+        self.assertIn("고쳐짐 (눈으로 판단)", out)
+
+    def test_changed_scenario_or_app_needs_rerun(self):
+        _, _, run = self.verdict(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        vf.write_json(run / "scenario.json", {"claims": [claim(text="다른 말")]})
+        self.assertEqual(self.cli("verdict", run)[0], 1)
+        vf.write_json(run / "scenario.json", {"claims": [claim()]})
+        self.assertEqual(self.cli("verdict", run)[0], 0)
+        self.cli("app", run, "after", self.make_app("again", "new build"))
+        self.assertEqual(self.cli("verdict", run)[0], 1)
+
+    def test_tap_that_does_nothing_is_noted_not_blocked(self):
+        self.dev.ignore_taps = True
+        c = claim(steps=[{"tap": "열기"}], on_screen="열기", symptom=[{"exists": "열기"}], expected=[{"exists": "목록"}], scan=False)
+        rc, out, _ = self.verdict(FakeApp(BUG), FakeApp(GOOD), [c])
+        self.assertEqual(rc, 1)
+        self.assertIn("눌렀지만 화면이 그대로", out)
+
+    def test_korean_goes_through_clipboard_menu(self):
+        s = vf.Session(UDID, {"exe": "Exe", "bundle": "b"}, self.root, {}, self.root / "s", {"b"})
+        s.pid, self.dev.up = 42, True
+        fld, box = el(id="f", type="TextField"), {"n": 0}
+
+        def paste(cmd, text):
+            self.assertIn("--stdin", cmd)  # 없으면 AXe가 거부한다
+            box["clip"] = text
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def axe(udid, *a, timeout=0):
+            if "--hold=1" in a:
+                box["menu"] = True
+            if a[:2] == ("tap", "-x"):  # 이름이 같은 요소가 둘이라 좌표로 눌러야 한다
+                fld["value"], box["menu"] = box["clip"], False
+        with mock.patch.object(vf, "subprocess_input", paste), mock.patch.object(dr, "axe", axe), \
+                mock.patch.object(dr, "ui_elements", lambda u: [APP, dict(fld)] + ([el("Paste", type="MenuItem"), el("Paste")] if box.get("menu") else [])):
+            s.type_text("홍길동", {"id": "f"})
+            self.assertEqual(self.clip, ["save", (["원래"], "홍길동")])
+            fld["value"] = ""
+            with mock.patch.object(vf, "subprocess_input", lambda cmd, text: subprocess.CompletedProcess(cmd, 1, "", "x")), self.assertRaises(vf.Blocked):
+                s.type_text("김", {"id": "f"})
+        self.assertEqual(self.clip[-1], (["원래"], "김"))  # 붙여넣지 못해도 되돌린다
+
+    def test_leading_dash_is_typed_through_stdin(self):
+        s = vf.Session(UDID, {"exe": "Exe", "bundle": "b"}, self.root, {}, self.root / "s", {"b"})
+        s.pid, self.dev.up, self.dev.ignore_taps, fld = 42, True, True, el(id="f", type="TextField")
+
+        def feed(cmd, text):
+            self.assertEqual((cmd[1:3], text in cmd), (["type", "--stdin"], False))
+            fld["value"] = text
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(vf, "subprocess_input", feed), mock.patch.object(dr, "ui_elements", lambda u: [APP, dict(fld)]):
+            s.type_text("-5", {"id": "f"})
+        self.assertEqual((fld["value"], self.clip), ("-5", []))
+
+    def test_scroll_that_never_moves_is_unknown(self):
+        self.dev.stride = 0
+        rc, out, _ = self.verdict(FakeApp(["x", *GOOD]), FakeApp(BUG), [claim()])
+        self.assertEqual((rc, "scan: false" in out), (3, True))
+        self.assertEqual(self.verdict(FakeApp(["x", "a"]), FakeApp(["a"]), [claim(scan=False)])[0], 0)
+
+    def test_list_that_became_short_is_still_checked(self):
+        self.assertEqual(self.verdict(FakeApp(["x", *GOOD]), FakeApp(["a"]), [claim()])[0], 0)
+
+    def test_stuck_long_list_is_unknown_even_if_other_side_scrolls(self):
+        rc, out, _ = self.verdict(FakeApp(["x", *GOOD]), FakeApp(BUG, stuck=True), [claim()])
+        self.assertEqual((rc, "움직이지 않음" in out), (3, True))
+
+    def test_top_that_cannot_be_reached_is_unknown(self):
+        self.dev.start, self.dev.up_works = 2, False
+        rc, out, _ = self.verdict(FakeApp(["a", "b", "x", *GOOD[2:]]), FakeApp(["x", *GOOD]), [claim()])
+        self.assertEqual((rc, "맨 위를 보지 못함" in out), (3, True))
+        self.dev.up_works = True
+        self.assertEqual(self.verdict(FakeApp(["a", "b", "x", *GOOD[2:]]), FakeApp(["x", *GOOD]), [claim()])[0], 1)
+
+    def test_collapsing_title_does_not_hide_a_skip(self):
+        self.dev.stride, self.dev.title_moves = 5, True
+        rows = [f"r{i}" for i in range(12)]
+        self.assertEqual(self.verdict(FakeApp(["x", *rows]), FakeApp([*rows[:4], "x", *rows[4:]]), [claim()])[0], 3)
+        self.dev.stride = 2
+        self.assertEqual(self.verdict(FakeApp(["x", *rows]), FakeApp(rows), [claim()])[0], 0)
+
+    def test_toast_that_vanishes_is_not_a_skip(self):
+        app = FakeApp(GOOD)
+        self.dev.app, self.dev.up, self.dev.screen = app, True, "list"
+        s = vf.Session(UDID, {"exe": "Exe", "bundle": "b"}, self.root, {}, self.root / "s", {"b"})
+        for t in (1, 2, 3, 5, 8, 11, 14, 17):
+            s.pid, self.dev.pos, self.dev.toast_until = 42, 0, self.dev.now + t
+            got = s.scan(claim())
+            self.assertEqual((got["ended"], got["moved"]), (True, True), (t, got["why"]))
+
+    def test_skipped_rows_are_unknown(self):
+        self.dev.stride = 5
+        rows = [f"r{i}" for i in range(12)]
+        rc, out, _ = self.verdict(FakeApp(["x", *rows]), FakeApp([*rows[:4], "x", *rows[4:]]), [claim()])
+        self.assertEqual((rc, "건너뛴 곳" in out), (3, True))
+
+    def test_duplicates_far_apart_are_not_one(self):
+        c = claim(symptom=None, expected=[{"count": {"id": "a"}, "equals": 1}])
+        self.assertEqual(self.verdict(FakeApp(BUG), FakeApp(GOOD), [c], "--new")[0], 0)
+        self.assertEqual(self.verdict(FakeApp(BUG), FakeApp([*GOOD, "a"]), [c], "--new")[0], 3)
+
+    def test_every_attempt_starts_clean(self):
+        self.verdict(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        names = [c[0] for c in self.dev.calls]
+        self.assertEqual([names.count(k) for k in ("uninstall", "keychain", "privacy", "install")], [4, 4, 4, 4])
+
+
+class Device(Base):
+    def test_only_own_sim(self):
+        run = Path(self.cli("rundir", "o/r")[1].strip())
+        self.assertEqual(self.cli("begin", run, UDID)[0], 2)
+        self.assertEqual(self.dev.calls, [])
+
+    def test_ensure_picks_latest_plain_pro_and_reuses(self):
+        rc, out, _ = self.cli("sim", "ensure")
+        self.assertEqual((rc, out.strip()), (0, "NEW-SIM"))
+        self.assertIn(("create", vf.SIM_NAME, "iPhone 18 Pro", "x.iOS-27-2"), self.dev.calls)
+        self.devices.append(dict(self.devices[0], udid="NEW-SIM"))
+        self.dev.calls.clear()
+        self.assertEqual(self.cli("sim", "ensure")[1].strip(), "NEW-SIM")
+        self.assertEqual(self.dev.calls, [])
+        self.assertEqual(self.cli("sim", "ensure", "--device=iPhone 99")[0], 4)
+
+    def test_lock_and_finish(self):
+        run = self.ready(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        other = Path(self.cli("rundir", "o/r")[1].strip())
+        self.assertEqual(self.cli("begin", other, UDID)[0], 6)
+        (run / "build/before").mkdir(parents=True)
+        self.assertEqual(self.cli("finish", run)[0], 0)
+        self.assertFalse((run / "build").exists())
+        self.assertTrue((run / "apps/before/X.app").is_dir())
+        self.assertIn(("shutdown", UDID), self.dev.calls)
+        self.assertEqual(self.cli("run", run)[0], 6)
+        self.assertEqual(self.cli("begin", other, UDID)[0], 0)
+
+    def test_begin_waits_until_screen_is_readable(self):
+        vf.root().mkdir(parents=True, exist_ok=True)
+        vf.write_json(vf.sims_file(), {"sims": {UDID: {"type": "t", "runtime": "27.2"}}})
+        run, left = Path(self.cli("rundir", "o/r")[1].strip()), [5]
+
+        def slow(udid):
+            left[0] -= 1
+            if left[0] >= 0:
+                raise vf.DRError("timed out")
+            return [APP]
+        with mock.patch.object(dr, "ui_elements", slow):
+            self.assertEqual(self.cli("begin", run, UDID)[0], 0)
+        self.cli("finish", run)
+        self.dev.calls.clear()
+        run = Path(self.cli("rundir", "o/r")[1].strip())
+        with mock.patch.object(dr, "ui_elements", mock.Mock(side_effect=vf.DRError("timed out"))):
+            self.assertEqual(self.cli("begin", run, UDID)[0], 1)
+        self.assertEqual([c[0] for c in self.dev.calls].count("boot"), 2)
+        self.assertEqual(self.cli("finish", run)[0], 0)  # 실패해도 기기를 놓을 수 있다
+
+    def test_run_stops_when_simulator_is_unreadable(self):
+        run = self.ready(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        with mock.patch.object(dr, "ui_elements", mock.Mock(side_effect=vf.DRError("timed out"))):
+            rc, _, err = self.cli("run", run)
+        self.assertEqual((rc, "두 번 잇달아" in err), (1, True))
+        self.assertEqual(self.cli("verdict", run)[0], 2)
+
+    def test_identical_apps_refused_and_from(self):
+        run = self.ready(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        self.assertEqual(self.cli("app", run, "after", self.make_app("same", "before"))[0], 1)
+        new = Path(self.cli("rundir", "o/r")[1].strip())
+        self.assertIn("수정 전 앱", self.cli("from", new, run)[1])
+        self.assertTrue((new / "scenario.json").exists())
+        self.assertFalse((new / "results.json").exists())
+
+
+    def test_only_rundirs_are_accepted(self):
+        keep = self.root / "repo2" / "build"
+        keep.mkdir(parents=True)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(keep.parent)
+        vf.root().mkdir(parents=True, exist_ok=True)
+        for bad in ("", ".", str(keep.parent), str(vf.root())):
+            self.assertEqual(self.cli("finish", bad)[0], 2, bad)
+        self.assertTrue(keep.is_dir())
+
+    def test_second_command_on_same_rundir_is_refused(self):
+        run = self.ready(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        with vf.only_one(run):
+            self.assertEqual(self.cli("try", run)[0], 6)
+        self.assertEqual(self.cli("try", run)[0], 0)
+
+    def test_clipboard_that_cannot_be_read_is_not_replaced(self):
+        with mock.patch.object(vf, "subprocess_input", lambda c, t: subprocess.CompletedProcess(c, 1, "", "unreadable")):
+            with self.assertRaises(vf.Blocked):
+                REAL_CLIP[0]()
+            self.assertFalse(REAL_CLIP[1]([], "x"))
+        for word, ok in (("restored", True), ("other", True), ("unreadable", False), ("failed", False)):
+            with mock.patch.object(vf, "subprocess_input", lambda c, t: subprocess.CompletedProcess(c, 0, word + "\n", "")):
+                self.assertEqual(REAL_CLIP[1]([], "x"), ok)
+
+    def test_app_without_code_record_is_refused(self):
+        run = Path(self.cli("rundir", "o/r")[1].strip())
+        self.assertEqual(self.cli("app", run, "after", self.make_app("a", "a"))[0], 2)
+
+    @staticmethod
+    def screen(rows, y=100, h=50, *extra):
+        """402×874 화면. 탭 막대가 있고, 줄은 (이름, 화면에서의 세로 위치)로 놓는다."""
+        def at(label, y, h, **kw):
+            return dict(el(label, y=y, **kw), frame=[0.0, float(y), 402.0, float(h)])
+        return [dict(APP, frame=[0.0, 0.0, 402.0, 874.0]), at("목록", 60, 30), at("탭", 800, 50, type="Button")] + [
+            at(r, y + h * i, h) for i, r in enumerate(rows)] + list(extra)
+
+    def test_short_list_needs_room_below(self):
+        ten, S = [f"r{i}" for i in range(20)], self.screen
+        moving = [S(ten[:14]), S(ten[6:])]
+        self.assertTrue(vf.short_list(S(ten[:3]), moving))
+        self.assertTrue(vf.short_list(S([]), moving))
+        self.assertFalse(vf.short_list(S(ten[:14]), moving))
+        badge = [[dict(e, value=str(i)) if e["label"] == "탭" else e for e in p] for i, p in enumerate([S(ten[:3]), *moving])]
+        self.assertTrue(vf.short_list(badge[0], badge[1:]))
+        # 화면 가운데에서 끝나는 목록
+        box = dict(el(id="box", type="ScrollArea"), frame=[0.0, 200.0, 402.0, 300.0])
+        mid = [S(ten[:6], 200, 50, box), S(ten[6:12], 200, 50, box)]
+        self.assertFalse(vf.short_list(mid[0], mid, "box"))
+        self.assertTrue(vf.short_list(S(ten[:2], 200, 50, box), mid, "box"))
+        # 화면 절반보다 큰 카드가 아래에 걸침
+        self.assertFalse(vf.short_list(S(ten[:2], 100, 500), [S(ten[:2], 100, 500), S(ten[1:3], 40, 500)]))
+
+    def test_shift_tells_scroll_from_skip(self):
+        S, rows = self.screen, [f"r{i}" for i in range(40)]
+        top = dict(el("맨 위로"), frame=[300.0, 700.0, 80.0, 40.0])
+        self.assertEqual(vf.shift(S(rows), S(rows, -200, 50, top)), -300)  # 화면 밖 줄까지 모두 나오는 화면에 버튼이 뜸
+        self.assertIsNone(vf.shift(S(rows[:14]), S(rows[20:34])))
+        last, prev = S(rows[26:40]), S(rows[14:28])
+        self.assertTrue(vf.in_place([prev, last], S(["방금" if r == "r30" else r for r in rows[26:40]])))
+        self.assertFalse(vf.in_place([prev, S(rows[10:12], 100, 300)], S(rows[20:22], 100, 300)))
+        self.assertFalse(vf.in_place([prev], last))
+
+    def test_stride_follows_small_list(self):
+        small = dict(el(id="list", type="ScrollArea"), frame=[0.0, 100.0, 400.0, 200.0])
+        self.assertEqual(vf.Session.stride("down", "list", [APP, small]), 0.4)
+        self.assertEqual(vf.Session.stride("down", None, [APP, small]), 0.5)
+
+
+class Code(Base):
+    def git(self, *a):
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "a.txt").write_text("old")
+        self.git("add", ".")
+        self.git("commit", "-qm", "1")
+
+    def test_worktree_leaves_working_copy_alone_and_is_removed(self):
+        run = Path(self.cli("rundir", "o/r")[1].strip())
+        self.assertEqual(self.cli("code", run, f"--repo={self.repo}", "--base=main")[0], 2)  # 바뀐 것이 없다
+        (self.repo / "a.txt").write_text("new")
+        rc, _, err = self.cli("code", run, f"--repo={self.repo}", "--base=main")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((run / "before-src/a.txt").read_text(), "old")
+        self.assertEqual((self.repo / "a.txt").read_text(), "new")
+        self.assertEqual(self.cli("code", run, f"--repo={self.repo}", "--new")[0], 2)  # 꺼낸 기록을 덮어쓰지 않는다
+        self.assertEqual(self.cli("finish", run)[0], 0)
+        self.assertNotIn("before-src", vf.git(self.repo, "worktree", "list"))
+
+    def test_code_changed_after_build_is_not_a_pass(self):
+        run = self.ready(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        (self.repo / "a.txt").write_text("new")
+        self.assertEqual(self.cli("code", run, f"--repo={self.repo}", "--base=main")[0], 0)
+        self.assertEqual(self.cli("app", run, "after", self.make_app("built", "after"))[0], 0)
+        self.assertEqual(self.cli("run", run)[0], 0)
+        self.assertEqual(self.cli("verdict", run)[0], 0)
+        (self.repo / "a.txt").write_text("newer")
+        rc, out, _ = self.cli("verdict", run)
+        self.assertEqual((rc, "확인한 코드와 다름" in out, "모두 확인됨" in out), (3, True, False))
+        self.cli("finish", run)
+        self.assertEqual(self.cli("code", run, f"--repo={self.repo}", "--base=main")[0], 0)  # 기록만 새로 해도 통과가 되지 않는다
+        self.assertEqual(self.cli("verdict", run)[0], 3)
+
+    def test_finish_keeps_other_worktrees_and_cleans_interrupted_one(self):
+        away = self.root / "away"
+        self.git("worktree", "add", "--detach", str(away))
+        away.rename(self.root / "unplugged")
+        (self.repo / "a.txt").write_text("new")
+        run, real = Path(self.cli("rundir", "o/r")[1].strip()), dr.run_cmd
+
+        def slow(cmd, timeout=0, check=True):
+            cp = real(cmd, timeout=timeout, check=check)
+            if "add" in cmd:
+                raise vf.DRError("시간 초과")
+            return cp
+        with mock.patch.object(dr, "run_cmd", slow):
+            self.assertEqual(self.cli("code", run, f"--repo={self.repo}", "--base=main")[0], 1)
+        self.assertEqual(self.cli("finish", run)[0], 0)
+        left = vf.git(self.repo, "worktree", "list")
+        self.assertEqual(("before-src" in left, "away" in left), (False, True))
+
+    def test_hash_reads_other_encodings_and_submodules(self):
+        (self.repo / "a.txt").write_bytes("한글".encode("cp949"))
+        vf.code_hash(self.repo)
+        sub = self.root / "sub"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(sub)], check=True, capture_output=True)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "lib")
+        (self.repo / "lib/a.txt").write_text("1")
+        one = vf.code_hash(self.repo)
+        (self.repo / "lib/a.txt").write_text("2")
+        self.assertNotEqual(one, vf.code_hash(self.repo))
+
+    def test_hash_sees_untracked_and_edits(self):
+        seen = {vf.code_hash(self.repo)}
+        (self.repo / "new.txt").write_text("1")
+        seen.add(vf.code_hash(self.repo))
+        (self.repo / "new.txt").write_text("2")
+        seen.add(vf.code_hash(self.repo))
+        (self.repo / "a.txt").write_text("x")
+        seen.add(vf.code_hash(self.repo))
+        self.assertEqual(len(seen), 4)
+
+
+class Rules(unittest.TestCase):
+    def test_only_two_ways_to_pass_when_comparing(self):
+        """판정표 전체를 훑는다. 통과는 증상→기대(고친 것)와 기대→기대(주변 동작)뿐이다."""
+        outcomes = list(vf.OUTCOME_KO)
+        for kind, b, a in itertools.product(("fix", "around"), outcomes, outcomes):
+            if kind == "around" and b == "symptom":
+                continue  # 주변 동작에는 증상이 없다(check_scenario가 막는다)
+            level, text = vf.verdict_of({"kind": kind}, "fix", b, a)
+            want = (b, a) == (("symptom", "expected") if kind == "fix" else ("expected", "expected"))
+            self.assertEqual(level == vf.OK, want, (kind, b, a, text))
+        for mode, a in itertools.product(("new", "no-before"), outcomes):
+            level, _ = vf.verdict_of({}, mode, None, a)
+            self.assertEqual(level == vf.OK, mode == "new" and a == "expected")
+
+    def test_table(self):
+        for b, a, want in (("symptom", "symptom", "안 고쳐짐"), ("expected", "expected", "재현 안 됨"), ("expected", "crashed", "새로 깨짐"),
+                           ("symptom", "neither", "다른 문제"), ("neither", "expected", "확인 못 함"), ("symptom", "flaky", "확인 못 함"),
+                           ("flaky", "expected", "확인 못 함"), ("symptom", "blocked", "확인 못 함")):
+            self.assertIn(want, vf.verdict_of({}, "fix", b, a)[1])
+
+    def test_overall_is_worst(self):
+        self.assertEqual(vf.overall(["ok", "warn", "fail"]), "fail")
+        self.assertEqual(vf.overall(["ok", "warn"]), "warn")
+        self.assertEqual(vf.overall(["ok"]), "ok")
+
+    def test_different_attempts_are_flaky(self):
+        def res(v):
+            return {"state": "done", "step": 0, "symptom": [{"value": v}], "expected": [{"value": not v}]}
+        self.assertEqual(vf.side_outcome(CLAIM, [res(True), res(False)]), "flaky")
+        self.assertEqual(vf.side_outcome(CLAIM, [res(True), res(True)]), "symptom")
+        self.assertEqual(vf.classify(CLAIM, {"state": "done", "step": 0, "symptom": [{"value": None}], "expected": [{"value": True}]}), "unknown")
+
+    def test_judge_unknown_when_list_never_ends(self):
+        page = [el("a", id="a")]
+        self.assertIsNone(vf.judge({"absent": "x"}, [page], False)[0])
+        self.assertIsNone(vf.judge({"exists": "x"}, [page], False)[0])
+        self.assertTrue(vf.judge({"exists": "a"}, [page], False)[0])
+        self.assertFalse(vf.judge({"absent": "a"}, [page], False)[0])
+
+    def test_judge_value_count_enabled(self):
+        p = [[el("n", id="n", value="3"), el("b", type="Button", enabled=False)]]
+        self.assertTrue(vf.judge({"value": {"id": "n"}, "equals": "3"}, p, True)[0])
+        self.assertFalse(vf.judge({"value": {"id": "n"}, "equals": "4"}, p, True)[0])
+        self.assertTrue(vf.judge({"enabled": "b", "equals": False}, p, True)[0])
+        rows = [[el(str(i), id="row") for i in r] for r in ((1, 2), (2, 3))]
+        self.assertTrue(vf.judge({"count": {"id": "row"}, "equals": 3}, rows, True)[0])
+        self.assertIsNone(vf.judge({"count": {"id": "row"}, "equals": 2}, [[el("s", id="row")] * 2, [el("s", id="row")]], True)[0])
+
+    def test_scenario_errors(self):
+        vf.check_scenario({"claims": [claim()]})
+        for broken in (claim(on_screen=None), claim(expected=[]), claim(expected=None), claim(symptom=[]), claim(id="../x"), claim(steps=[{"sleep": 3}]),
+                       claim(steps=[{"tap": {"id": "a", "label": "b"}}]), claim(steps=[{"tap": "a", "wait": "b"}]), claim(typo=1),
+                       claim(expected=[{"value": "a"}]), claim(expected=[{"count": "a", "equals": True}]), claim(expected=[{"alive": False}]),
+                       claim(symptom=[{"alive": False}, {"exists": "a"}]), claim(symptom=CLAIM["expected"]), claim(kind="around"), claim(crash_at=5),
+                       claim(expected=[{"absent": "a", "exists": "b"}])):
+            with self.assertRaises(vf.DRError, msg=str(broken)) as e:
+                vf.check_scenario({"claims": [broken]})
+            self.assertEqual(e.exception.code, 2)
+        with self.assertRaises(vf.DRError):
+            vf.check_scenario({"claims": [claim(), claim(id="c1")]})
+        with self.assertRaises(vf.DRError):
+            vf.need_symptom({"claims": [claim(symptom=None)]}, "fix")
+
+
+if __name__ == "__main__":
+    unittest.main()

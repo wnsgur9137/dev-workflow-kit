@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-24
+
+### 추가
+- 새 skill `verify-fix`: 수정사항 하나가 고친 대로 동작하는지 iOS 시뮬레이터에서 확인합니다. 수정 전 앱과 수정 후 앱을 따로 빌드해 같은 시나리오를 두 번씩 돌리고, 정해진 표로 고쳐짐·안 고쳐짐·새로 깨짐·다른 문제·재현 안 됨·확인 못 함을 판정합니다. [AXe](https://github.com/cameroncooke/AXe) 2.3.0 이상이 필요하고, 전용 시뮬레이터 `dwk-verify`를 하나 만들어 씁니다.
+
 ## [4.0.0] - 2026-12-23
 
 > [!IMPORTANT]
@@ -228,7 +233,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v4.0.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v4.1.0...HEAD
+[4.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.1.0
 [4.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.0.0
 [3.8.5]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.5
 [3.8.4]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.4
