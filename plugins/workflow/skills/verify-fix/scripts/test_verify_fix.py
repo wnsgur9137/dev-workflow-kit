@@ -514,6 +514,28 @@ class Duo(Base):
             self.cli("run", run)
         self.assertEqual(self.cli("verdict", run)[0], 3)
 
+    def test_read_failure_while_turning_is_not_fatal(self):
+        """방향을 기다리다 읽기가 한 번 실패해도 그 회만 확인 못 함이고, 실행이 끊기지 않는다."""
+        real, ui, late = dr.axe, dr.ui_elements, [1]
+
+        def turned(udid, *a, **k):
+            r = real(udid, *a, **k)
+            if a[0] == "displays" and self.dev.up and self.dev.app is self.dev.apps["after"] and late == [1]:
+                late.append(2)
+                r = {**r, "activeScreen": {**r["activeScreen"], "orientation": "portrait"}}
+            return r
+
+        def read(udid):
+            if late == [1, 2]:
+                late.append(3)
+                raise vf.DRError("시간 초과")
+            return ui(udid)
+        run = self.ready(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
+        with mock.patch.object(dr, "axe", turned), mock.patch.object(dr, "ui_elements", read):
+            self.assertEqual(self.cli("run", run)[0], 0)
+        self.assertEqual(late, [1, 2, 3])
+        self.assertNotEqual(self.cli("verdict", run)[0], 0)
+
     def test_other_orientation_is_unknown(self):
         real = dr.axe
 
@@ -676,6 +698,19 @@ class Device(Base):
         self.assertEqual((look("exists", [0.0, 790.0, 80.0, 40.0]), look("absent", [0.0, 790.0, 80.0, 40.0])), (True, False))
         self.assertEqual((look("exists", [500.0, 90.0, 80.0, 40.0]), look("absent", [500.0, 90.0, 80.0, 40.0])), (None, None))
         self.assertEqual((look("exists"), look("absent")), (False, True))
+        away = [app, dict(el("x", id="x"), frame=[500.0, 90.0, 80.0, 40.0])]
+        self.assertIsNone(vf.judge({"count": {"id": "x"}, "equals": 1}, [away], True)[0])
+        self.assertIsNone(vf.judge({"value": {"id": "x"}, "equals": ""}, [away], True)[0])
+        s = self.session_like([away])
+        with self.assertRaises(vf.Blocked):
+            vf.Session.wait_for(s, {"id": "x"}, 0, shown=True)
+        self.assertTrue(vf.Session.wait_for(s, {"id": "x"}, 0))
+
+    @staticmethod
+    def session_like(pages):
+        s = mock.Mock()
+        s.read = lambda: pages[0]
+        return s
 
     def test_unfinished_bar(self):
         def bar(n, at, x=370.0, y=60.0, h=750.0):
@@ -687,10 +722,17 @@ class Device(Base):
         # 펼친 직후 목록이 넓어지며 막대가 옮겨 간다. 막대에 닿은 줄이 같을 때만 같은 목록이다(옆 메뉴가 닫히고 본문이 나온 것일 수 있다)
         def rows(name, right):
             return [dict(el(f"{name}{i}"), frame=[200.0, 100.0 + 50 * i, right - 200, 40.0]) for i in range(8)]
-        self.assertIsNone(vf.unfinished_bar([[bar(3, 0, 834.0), *rows("a", 867)], [bar(3, 0, 918.0), *rows("a", 951)], [bar(3, 100, 918.0), *rows("b", 951)]]))
+        self.assertIsNone(vf.unfinished_bar([[bar(3, 0, 834.0), *rows("a", 867)], [bar(3, 0, 918.0), *rows("a", 951)], [bar(3, 100, 918.0), *rows("b", 951)]], True))
         for x in (834.0, 290.0, 913.0):
-            self.assertTrue(vf.unfinished_bar([[bar(3, 0, x), *rows("m", x + 33)], [bar(3, 0, 927.0), *rows("a", 951)], [bar(3, 100, 927.0), *rows("b", 951)]]), x)
+            self.assertTrue(vf.unfinished_bar([[bar(3, 0, x), *rows("m", x + 33)], [bar(3, 0, 927.0), *rows("a", 951)], [bar(3, 100, 927.0), *rows("b", 951)]], True), x)
         self.assertTrue(vf.unfinished_bar([[bar(3, 0, 918.0)], [bar(3, 0, 918.0)], [bar(3, 100, 834.0)]]))
+        # 줄 묶음의 번호 식별자만 같고 안의 글자가 다르면 다른 목록이다
+        def cells(name, right):
+            return [e for i in range(8) for e in (dict(el(id=f"row-{i}", type="Cell"), frame=[200.0, 100.0 + 50 * i, right - 200, 40.0]),
+                                                  dict(el(f"{name} {i}"), frame=[210.0, 105.0 + 50 * i, 60.0, 20.0]))]
+        for name, same in (("본문", True), ("메뉴", False)):
+            got = vf.unfinished_bar([[bar(3, 0, 834.0), *cells(name, 867)], [bar(3, 0, 918.0), *cells("본문", 951)], [bar(3, 100, 918.0)]], True)
+            self.assertEqual(got is None, same, name)
         self.assertTrue(vf.unfinished_bar([p + [bar(4, 0, 160.0)] for p in moved]))
         self.assertTrue(vf.unfinished_bar([[bar(3, a, h=380.0), bar(3, 0, y=450.0, h=360.0)] for a in (0, 50, 100)]))  # 위아래
         self.assertEqual(vf.scroll_bars([dict(bar(0, 0), frame=[0.0] * 4), el("Volume", type="Slider", value="30%")]), [])

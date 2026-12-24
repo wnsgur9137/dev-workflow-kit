@@ -746,10 +746,15 @@ def bars_in(page: list[dict], box: list[float] | None) -> list[dict]:
 
 
 def bar_rows(page: list[dict], bar: dict) -> set[tuple]:
-    """오른쪽 끝이 이 막대에 닿는 줄들."""
+    """오른쪽 끝이 이 막대에 닿는 줄들의 내용(줄 안의 글자). 식별자는 `row-0`처럼 다른 목록과 같을 수 있어 쓰지 않는다."""
     bx, by, _, bh = bar["frame"]
-    return {(e["type"], e["id"], e["label"]) for e in page if e["type"] not in ("Slider", "Application") and (e["id"] or e["label"])
-            and -40 <= bx - e["frame"][0] - e["frame"][2] <= 40 and by <= e["frame"][1] + e["frame"][3] / 2 <= by + bh}
+    out = set()
+    for e in page:
+        x, y, w, h = e["frame"]
+        if e["type"] not in ("Slider", "Application") and h < bh / 2 and -40 <= bx - x - w <= 40 and by <= y + h / 2 <= by + bh:
+            out.add(tuple(sorted({t for o in page if o["type"] not in ("Slider", "Application") and x - 1 <= o["frame"][0] + o["frame"][2] / 2 <= x + w + 1
+                                  and y - 1 <= o["frame"][1] + o["frame"][3] / 2 <= y + h + 1 for t in (o["label"], o["value"]) if t})))
+    return out - {()}
 
 
 def on_view(e: dict, els: list[dict]) -> bool:
@@ -759,7 +764,7 @@ def on_view(e: dict, els: list[dict]) -> bool:
     return not app or (min(x + w, app[2]) - max(x, 0) > 1 and min(y + h, app[3]) - max(y, 0) > 1)
 
 
-def unfinished_bar(pages: list[list[dict]]) -> dict | None:
+def unfinished_bar(pages: list[list[dict]], fold: bool = False) -> dict | None:
     """처음부터 끝까지 본 적이 없는 세로 목록의 막대. 제목이 접히면 막대의 위쪽만 바뀌므로 자리가 겹치면 같은 막대로 본다."""
     seen: list[dict] = []
     for n, page in enumerate(pages):
@@ -770,11 +775,11 @@ def unfinished_bar(pages: list[list[dict]]) -> dict | None:
         for _, i, j in pairs:  # 안에 든 목록의 막대를 바깥 것과 합치지 않게 가까운 것끼리 하나씩만 짝짓는다
             if j not in match and i not in match.values():
                 match[j] = i
-        if n:  # 펼친 직후의 Duo는 목록이 옆으로 넓어지며 막대도 옮겨 간다. 막대에 닿은 줄이 그대로일 때만 같은 목록이다
+        if fold and n == 1:  # 펼친 직후의 Duo는 목록이 옆으로 넓어지며 막대도 옮겨 간다. 막대에 닿은 줄의 내용이 그대로일 때만 같은 목록이다
             for i, o in enumerate(seen):
                 for j, b in enumerate(now):
-                    if i not in match.values() and j not in match and o["pages"] == b["pages"]:
-                        was, rows = bar_rows(pages[n - 1], o), bar_rows(page, b)
+                    if i not in match.values() and j not in match and o["pages"] == b["pages"] and all(abs(o["frame"][k] - b["frame"][k]) <= 6 for k in (1, 3)):
+                        was, rows = bar_rows(pages[0], o), bar_rows(page, b)
                         if len(was & rows) >= 3 and len(was & rows) >= 0.8 * max(len(was), len(rows)):
                             match[j] = i
         for j, b in enumerate(now):
@@ -880,8 +885,9 @@ def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: 
     t = check[kind]
     gone = "끝까지 내려도 없음" if len(pages) > 1 else "이 화면에 없음"
     found = [e for p in pages for e in find(p, t)]
-    if kind in ("exists", "absent") and found and not any(on_view(e, p) for p in pages for e in find(p, t)):
-        return None, "요소는 있지만 화면 안에 보인 적이 없음"
+    shown = [on_view(e, p) for p in pages for e in find(p, t)]
+    if found and (not any(shown) if kind != "count" else len(pages) == 1 and not all(shown)):
+        return None, "요소가 화면 밖에 있음 — 보이는지가 문제면 look으로 물으세요"
     if kind == "exists":
         if found:
             return True, "보임"
@@ -973,27 +979,23 @@ class Session:
         self.watch(1)
         self.settle()
 
-    def fit(self, els: list[dict]) -> list[dict]:
-        """Duo에서 읽은 화면이 있어야 할 자세의 것인지 보고, 앱 크기를 바로잡는다. AXe는 펼친 가로 화면에서도 앱 크기를 세로로 준다."""
-        end, failed = clock() + 4, False
-        while True:
+    def fit(self, els: list[dict]) -> list[dict] | None:
+        """Duo에서 읽은 화면이 있어야 할 자세의 것인지 보고, 앱 크기를 바로잡는다. AXe는 펼친 가로 화면에서도 앱 크기를 세로로 준다.
+        방향이 다르면 None. 접거나 편 직후에는 방향이 늦게 따라오므로 처음부터 다시 읽는다."""
+        for last in (False, True):
             try:
                 now = dr.axe(self.udid, "displays")
                 size = [float(now["activeScreen"][k]) for k in ("width", "height")]
                 good, upright = self.in_posture(now), self.upright(now)
             except (DRError, KeyError, TypeError) as e:
-                if failed:
+                if last:
                     raise Unreadable(f"자세를 읽지 못함: {e}", app_ok=True) from e
-                failed = True
                 continue
             if not good:
                 raise Blocked(f"{POSTURES[self.posture][0]} 자세여야 하는데 바뀌어 있음")
-            if upright:
-                break
-            if clock() >= end:
-                raise Blocked("화면 방향이 다름 — 닫힘은 세로, 펼침은 가로만 확인함")
-            sleep(0.5)  # 접거나 편 직후에는 방향이 늦게 따라온다. 그동안 읽은 화면은 버린다
-            els = dr.ui_elements(self.udid)
+            if not upright:
+                return None
+            break
         return [{**e, "frame": [*e["frame"][:2], *size]} if e["type"] == "Application" and [round(x) for x in e["frame"][:1:-1]] == [round(x) for x in size] else e
                 for e in els]
 
@@ -1024,7 +1026,7 @@ class Session:
 
     def read(self) -> list[dict]:
         """앱이 살아 있고 멈추지 않았을 때의 요소 목록. 꺼지면 홈 화면이, 멈추면 빈 화면이 정상 응답으로 오므로 먼저 거른다."""
-        start = clock()
+        start, turning = clock(), 0.0
         while True:
             if not self.alive():
                 raise Crashed()
@@ -1037,7 +1039,14 @@ class Session:
             if not self.alive():
                 raise Crashed()
             if not is_frozen(els):
-                return self.fit(els) if self.posture else els
+                els = self.fit(els) if self.posture else els
+                if els is not None:
+                    return els
+                turning = turning or clock()
+                if clock() - turning >= 4:
+                    raise Blocked("화면 방향이 다름 — 닫힘은 세로, 펼침은 가로만 확인함")
+                sleep(0.5)
+                continue
             if clock() - start >= FROZEN_WAIT:
                 raise Frozen()
             sleep(0.5)
@@ -1067,11 +1076,11 @@ class Session:
             if now - since >= hold or now - start >= limit:
                 return last
 
-    def wait_for(self, t, sec: float = WAIT) -> list[dict]:
+    def wait_for(self, t, sec: float = WAIT, shown: bool = False) -> list[dict]:
         end = clock() + sec
         while True:
             els = self.read()
-            if find(els, t):
+            if any(not shown or on_view(e, els) for e in find(els, t)):
                 return els
             if clock() >= end:
                 raise Blocked(f"{show(t)}이(가) 보이지 않음")
@@ -1280,7 +1289,7 @@ class Session:
         on = claim["on_screen"]
 
         def keep(els):
-            if not find(els, on):
+            if not any(on_view(e, els) for e in find(els, on)):
                 raise Blocked(f"내리는 동안 {show(on)}이(가) 사라짐 — on_screen은 스크롤해도 남는 요소로 적거나, 스크롤이 없는 화면이면 scan: false")
             return els
 
@@ -1366,7 +1375,7 @@ def trust_end(claim: dict, visits: list[dict]) -> None:
         if blank_bar(v["pages"][-1]):
             v.update(ended=False, why="스크롤 막대의 자리를 읽지 못해, 끝까지 보지 않은 목록이 있는지 알 수 없음")
             continue
-        bar, name = unfinished_bar(v["pages"]), unseen_list(
+        bar, name = unfinished_bar(v["pages"], bool(claim.get("postures"))), unseen_list(
             v["pages"], spans, [x["box"] for x in v["parts"] if x["box"] and x["ended"] and not x["moved"]])
         if bar or name:
             where = "막대 위치 x {:.0f}, y {:.0f}~{:.0f}".format(bar["frame"][0], bar["frame"][1], bar["frame"][1] + bar["frame"][3]) if bar else f"'{name}'이(가) 있는 쪽"
@@ -1461,7 +1470,7 @@ def visit(run: Path, s: Session, claim: dict) -> dict:
                 s.watch(CRASH_WATCH)
             s.shot(f"step-{step:02d}")
         step = len(claim["steps"]) + 1
-        s.wait_for(claim["on_screen"])
+        s.wait_for(claim["on_screen"], shown=True)
         s.settle()
         seen["shot"] = s.shot("final")
         seen.update(s.scan(claim))
