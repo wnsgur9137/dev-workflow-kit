@@ -711,9 +711,12 @@ def scroll_bars(page: list[dict]) -> list[dict]:
     """화면에 있는 목록마다 하나씩 나오는 스크롤 막대. 몇 쪽짜리인지와 지금 위치(%)가 들어 있다(2026-12-24 실측: List·UITableView·ScrollView).
     막대를 숨긴 목록은 나오지 않는다."""
     out = {}
+    app = next((e["frame"] for e in page if e["type"] == "Application"), None)
     for e in page:
-        at, n = re.fullmatch(r"(\d+)\s*%", e["value"]), re.search(r"\d+", e["label"])
+        at, n = re.fullmatch(r"(\d+)\s*%", e["value"]), re.search(r"\d+", re.sub(r"(?<=\d)[.,\s](?=\d{3})", "", e["label"]))
         x, y, w, h = e["frame"]
+        if app and not (0 <= x + w / 2 <= app[2] and 0 <= y + h / 2 <= app[3]):
+            continue  # 화면 밖에 걸린 다른 쪽의 막대
         if e["type"] == "Slider" and at and n and w > 0 and h > 0 and re.search(r"[^\W\d]", e["label"]) and max(w, h) > 2 * min(w, h):
             out[tuple(e["frame"])] = {"frame": e["frame"], "down": h > w, "pages": int(n[0]), "at": int(at[1])}
     return list(out.values())
@@ -734,13 +737,27 @@ def unfinished_bar(pages: list[list[dict]]) -> dict | None:
     """처음부터 끝까지 본 적이 없는 세로 목록의 막대. 제목이 접히면 막대의 위쪽만 바뀌므로 자리가 겹치면 같은 막대로 본다."""
     seen: list[dict] = []
     for page in pages:
-        for b in bars_in(page, None):
-            old = next((o for o in seen if abs(o["frame"][0] - b["frame"][0]) <= 6
-                        and max(overlap(o["frame"], b["frame"]), overlap(b["frame"], o["frame"])) >= 0.5), None)
-            if not old:
-                seen.append(old := {"low": 100, "high": 0})
+        now = bars_in(page, None)
+        pairs = sorted((sum(abs(p - q) for p, q in zip(o["frame"], b["frame"])), i, j) for i, o in enumerate(seen) for j, b in enumerate(now)
+                       if abs(o["frame"][0] - b["frame"][0]) <= 6 and max(overlap(o["frame"], b["frame"]), overlap(b["frame"], o["frame"])) >= 0.5)
+        match: dict[int, int] = {}
+        for _, i, j in pairs:  # 안에 든 목록의 막대를 바깥 것과 합치지 않게 가까운 것끼리 하나씩만 짝짓는다
+            if j not in match and i not in match.values():
+                match[j] = i
+        for j, b in enumerate(now):
+            if j not in match:
+                seen.append({"low": 100, "high": 0})
+            old = seen[match.get(j, -1)]
             old.update(frame=b["frame"], pages=b["pages"], low=min(old["low"], b["at"]), high=max(old["high"], b["at"]))
     return next((o for o in seen if o["pages"] > 1 and (o["low"] > 1 or o["high"] < 99)), None)
+
+
+def one_page(page: list[dict], box: list[float] | None) -> bool:
+    """민 목록이 한 화면에 다 보이는지. 막대가 그 목록의 것이어야 한다 — 안에 든 입력란이나 옆 메뉴의 짧은 막대는 근거가 아니다."""
+    app = next((e["frame"] for e in page if e["type"] == "Application"), None)
+    area = box or app
+    bars = [b for b in bars_in(page, box) if area and b["frame"][3] >= area[3] / 2 and (box or b["frame"][0] >= app[2] / 2)]
+    return bool(bars) and all(b["pages"] == 1 for b in bars_in(page, box))
 
 
 def unseen_list(pages: list[list[dict]], spans: list[tuple[float, float]]) -> str | None:
@@ -756,9 +773,16 @@ def unseen_list(pages: list[list[dict]], spans: list[tuple[float, float]]) -> st
     fixed = set.intersection(*({spot(e) for e in p} for p in pages[-3:]))
     still = [e for e in pages[-1] if spot(e) in fixed and e["type"] != "Application" and 0 < e["frame"][3] < app[3] / 2]
     floor = min([app[3]] + [e["frame"][1] for e in still if e["frame"][2] >= app[2] * 0.7 and e["frame"][1] > app[3] * 0.6])
+    bars = bars_in(pages[-1], None)
+
+    def has_bar(e):  # 막대가 있는 목록은 unfinished_bar가 본다. 사이에 민 목록이 있으면 그 막대는 이 줄의 것이 아니다
+        x, y = e["frame"][0] + e["frame"][2] / 2, e["frame"][1] + e["frame"][3] / 2
+        return any(x <= b["frame"][0] + b["frame"][2] and b["frame"][1] <= y <= b["frame"][1] + b["frame"][3]
+                   and not any(x < (p + q) / 2 < b["frame"][0] + b["frame"][2] for p, q in spans) for b in bars)
+
     columns: dict[int, dict[int, dict]] = {}
     for e in still:
-        if (e["label"] or e["value"] or e["id"]) and not within(e, spans) and e["frame"][1] < floor and e["type"] != "Slider":
+        if (e["label"] or e["value"] or e["id"]) and not within(e, spans) and e["frame"][1] < floor and e["type"] != "Slider" and not has_bar(e):
             columns.setdefault(round(e["frame"][0] / 4), {})[round(e["frame"][1])] = e
     for col in columns.values():
         ys = sorted(col, reverse=True)
@@ -792,13 +816,25 @@ def count_in(t, parts: list[dict]) -> int | None:
     if len(parts) == 1:
         return count_rows(t, parts[0]["pages"][parts[0]["top"]:])
     boxes = [p["box"] for p in parts]
+    if None in boxes:
+        return None
 
     def at(e):
-        x, y = e["frame"][0] + e["frame"][2] / 2, e["frame"][1] + e["frame"][3] / 2
-        return [i for i, b in enumerate(boxes) if b[0] <= x <= b[0] + b[2] and b[1] <= y <= b[1] + b[3]]
+        """온전히 들어 있는 목록의 번호들. 가장자리에 잘린 줄은 어느 목록에도 넣지 않는다(다른 화면에 온전히 나온다)."""
+        x, y, w, h = e["frame"]
+        return [i for i, b in enumerate(boxes) if b[0] - 1 <= x and x + w <= b[0] + b[2] + 1 and b[1] - 1 <= y and y + h <= b[1] + b[3] + 1]
 
-    if None in boxes or any(len(at(e)) != 1 for p in parts for els in p["pages"] for e in find(els, t)):
-        return None
+    where: dict[tuple, set] = {}
+    for p in parts:
+        for els in p["pages"]:
+            for e in find(els, t):
+                if len(at(e)) > 1:  # 목록 자리가 서로 겹친다
+                    return None
+                where.setdefault(_key(e), set()).update(at(e))
+    for k in where.values():
+        stacked = any(boxes[i][0] < boxes[j][0] + boxes[j][2] and boxes[j][0] < boxes[i][0] + boxes[i][2] for i in k for j in k if i < j)
+        if not k or stacked:  # 목록 밖에만 있거나, 위아래 목록 가운데 어느 쪽 줄인지 알 수 없다
+            return None
     got = [count_rows(t, [[e for e in els if e["type"] == "Application" or i in at(e)] for els in p["pages"][p["top"]:]]) for i, p in enumerate(parts)]
     return None if None in got else sum(got)
 
@@ -1261,8 +1297,7 @@ def trust_end(claim: dict, visits: list[dict]) -> None:
         same = [v["parts"][i] for v in done]
         moving = [p for x in same if x["moved"] for p in x["pages"]]
         for x in same:
-            bars = bars_in(x["pages"][-1], x["box"])
-            if x["ended"] and not x["moved"] and not (bars and all(b["pages"] == 1 for b in bars)) and not short_list(x["pages"][-1], moving, inside):
+            if x["ended"] and not x["moved"] and not one_page(x["pages"][-1], x["box"]) and not short_list(x["pages"][-1], moving, inside):
                 x.update(ended=False, why="밀어도 화면이 움직이지 않음 — 스크롤이 없는 화면이면 scan: false, 일부만 스크롤되면 scroll_inside")
     everywhere = [x["span"] for v in done for x in v["parts"] if x["span"]]
     for v in done:

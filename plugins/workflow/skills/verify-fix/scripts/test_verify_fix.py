@@ -632,6 +632,26 @@ class Device(Base):
         self.assertTrue(vf.unfinished_bar([[bar(3, a, h=380.0), bar(3, 0, y=450.0, h=360.0)] for a in (0, 50, 100)]))  # 위아래
         self.assertEqual(vf.scroll_bars([dict(bar(0, 0), frame=[0.0] * 4), el("Volume", type="Slider", value="30%")]), [])
 
+    def test_bars_of_other_lists(self):
+        def bar(n, at, x=370.0, y=60.0, h=750.0):
+            return dict(el(f"Vertical scroll bar, {n} pages", type="Slider", value=f"{at}%"), frame=[x, y, 30.0, h])
+        app = dict(APP, frame=[0.0, 0.0, 402.0, 874.0])
+        # 입력란이나 옆 메뉴의 한 쪽짜리 막대는 민 목록이 짧다는 증거가 아니다
+        self.assertTrue(vf.one_page([app, bar(1, 0)], None))
+        self.assertFalse(vf.one_page([app, bar(1, 0, y=300.0, h=80.0)], None))
+        self.assertFalse(vf.one_page([app, bar(1, 0, x=100.0)], None))
+        self.assertFalse(vf.one_page([app, bar(1, 0, y=300.0, h=80.0)], [0.0, 60.0, 402.0, 750.0]))
+        self.assertFalse(vf.one_page([app, bar(1, 0), bar(2, 0, x=100.0)], None))
+        # 바깥 목록 안에 든 목록
+        self.assertTrue(vf.unfinished_bar([[app, bar(3, a), bar(3, 0, y=300.0, h=300.0)] for a in (0, 50, 100)]))
+        # 화면 밖의 막대, 쉼표가 있는 쪽수
+        self.assertIsNone(vf.unfinished_bar([[app, bar(3, 0, x=774.0)]]))
+        self.assertTrue(vf.unfinished_bar([[app, bar("1,024", 0)]]))
+        # 막대가 있는 짧은 옆 메뉴는 아래까지 차도 막지 않는다. 막대 없는 옆 목록은 민 목록의 막대로 가려지지 않는다
+        menu = [dict(el(f"m{i}"), frame=[0.0, 100.0 + 44 * i, 140.0, 44.0]) for i in range(17)]
+        self.assertIsNone(vf.unseen_list([[app, bar(1, 0, x=120.0, y=100.0, h=774.0), *menu]] * 3, [(160.0, 402.0)]))
+        self.assertTrue(vf.unseen_list([[app, bar(3, 100, y=100.0, h=774.0), *menu]] * 3, [(160.0, 402.0)]))
+
     def test_hidden_bar_fallback(self):
         """막대를 숨긴 옆 목록. 줄은 (왼쪽 0~150), 민 목록은 160~402."""
         def page(pitch, h=20.0, bottom=874, extra=(), **kw):
@@ -655,6 +675,10 @@ class Device(Base):
         self.assertEqual(vf.count_in({"id": "x"}, [part(0, rows), part(1, rows)]), 1)
         self.assertIsNone(vf.count_in({"id": "x"}, [part(0, rows), dict(part(1, rows), box=[0.0, 0.0, 400.0, 250.0])]))
         self.assertIsNone(vf.count_in({"id": "x"}, [part(0, rows), dict(part(1, rows), box=None)]))
+        cut = [("a", 20.0), ("x", 140.0), ("b", 200.0)]  # 위 목록의 줄이 가장자리에 잘림
+        two = dict(part(0, rows), pages=[[APP, *[el(r, id=r, y=y) for r, y in p]] for p in (cut, [("a", -20.0), ("x", 100.0), ("b", 200.0)])])
+        self.assertEqual(vf.count_in({"id": "x"}, [two, part(1, [("b", 200.0)])]), 1)
+        self.assertIsNone(vf.count_in({"id": "x"}, [part(0, rows), part(1, [("x", 200.0)])]))
 
     def test_short_list_needs_room_below(self):
         ten, S = [f"r{i}" for i in range(20)], self.screen
