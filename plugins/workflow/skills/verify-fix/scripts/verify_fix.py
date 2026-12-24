@@ -887,7 +887,8 @@ def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: 
     found = [e for p in pages for e in find(p, t)]
     shown = [on_view(e, p) for p in pages for e in find(p, t)]
     if found and (not any(shown) if kind != "count" else len(pages) == 1 and not all(shown)):
-        return None, "요소가 화면 밖에 있음 — 보이는지가 문제면 look으로 물으세요"
+        return None, "요소가 화면 밖에 있음 — " + {"count": "scan: false를 빼거나 목록을 scroll_inside에 적으세요", "value": "먼저 scroll로 보이게 하세요",
+                                          "enabled": "먼저 scroll로 보이게 하세요"}.get(kind, "보이는지가 문제면 look으로 물으세요")
     if kind == "exists":
         if found:
             return True, "보임"
@@ -1035,7 +1036,7 @@ class Session:
             except DRError as e:
                 if not self.alive():
                     raise Crashed() from e
-                raise Unreadable(f"화면을 읽지 못함: {e}") from e
+                raise Unreadable(f"화면을 읽지 못함: {e}", app_ok=bool(turning)) from e  # 방금 앱 화면을 읽었으면 앱이 멈춘 것이 아니다
             if not self.alive():
                 raise Crashed()
             if not is_frozen(els):
@@ -1046,6 +1047,7 @@ class Session:
                 if clock() - turning >= 4:
                     raise Blocked("화면 방향이 다름 — 닫힘은 세로, 펼침은 가로만 확인함")
                 sleep(0.5)
+                start = clock()
                 continue
             if clock() - start >= FROZEN_WAIT:
                 raise Frozen()

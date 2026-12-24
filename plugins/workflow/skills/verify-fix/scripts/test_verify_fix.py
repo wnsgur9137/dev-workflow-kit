@@ -515,8 +515,14 @@ class Duo(Base):
         self.assertEqual(self.cli("verdict", run)[0], 3)
 
     def test_read_failure_while_turning_is_not_fatal(self):
-        """방향을 기다리다 읽기가 한 번 실패해도 그 회만 확인 못 함이고, 실행이 끊기지 않는다."""
-        real, ui, late = dr.axe, dr.ui_elements, [1]
+        """방향을 기다리다 읽기가 실패해도 실행이 끊기거나 앱이 멈춘 것(❌)으로 세지 않는다. 두 번 모두 그래도 같다."""
+        real, ui, late, launch, ready = dr.axe, dr.ui_elements, [], dr.run_cmd, []
+
+        def run_cmd(cmd, *a, **k):
+            if "launch" in cmd:
+                late[:] = [1]
+                ready.append(1)
+            return launch(cmd, *a, **k)
 
         def turned(udid, *a, **k):
             r = real(udid, *a, **k)
@@ -531,10 +537,10 @@ class Duo(Base):
                 raise vf.DRError("시간 초과")
             return ui(udid)
         run = self.ready(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
-        with mock.patch.object(dr, "axe", turned), mock.patch.object(dr, "ui_elements", read):
+        with mock.patch.object(dr, "axe", turned), mock.patch.object(dr, "ui_elements", read), mock.patch.object(dr, "run_cmd", run_cmd):
             self.assertEqual(self.cli("run", run)[0], 0)
-        self.assertEqual(late, [1, 2, 3])
-        self.assertNotEqual(self.cli("verdict", run)[0], 0)
+        self.assertEqual((late, len(ready)), ([1, 2, 3], 4))
+        self.assertEqual(self.cli("verdict", run)[0], 3)
 
     def test_other_orientation_is_unknown(self):
         real = dr.axe
