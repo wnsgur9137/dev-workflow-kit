@@ -5,7 +5,7 @@ tags: [workflow, command]
 
 # /workflow:verify-fix
 
-상위: [Home](../Home.md) · [README](../../README.md) · 설계: [ADR-016](../project/결정%20기록/ADR-016%20verify-fix%20수정%20확인.md) · 계획: [verify-fix 계획](../project/verify-fix%20계획.md)
+상위: [Home](../Home.md) · [README](../../README.md) · 설계: [ADR-016](../project/결정%20기록/ADR-016%20verify-fix%20수정%20확인.md) · [ADR-017](../project/결정%20기록/ADR-017%20verify-fix%20iPhone%20Duo%20자세.md) · 계획: [verify-fix 계획](../project/verify-fix%20계획.md)
 
 수정사항 하나가 **고친 대로 동작하는지** iOS 시뮬레이터에서 확인합니다. 수정 전 앱과 수정 후 앱에 같은 조작을 똑같이 하고, 정해진 표로 판정합니다. 수정 전에 증상이 보여야만 "고쳐짐"이라고 합니다.
 

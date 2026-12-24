@@ -744,7 +744,7 @@ def bars_in(page: list[dict], box: list[float] | None) -> list[dict]:
 def unfinished_bar(pages: list[list[dict]]) -> dict | None:
     """처음부터 끝까지 본 적이 없는 세로 목록의 막대. 제목이 접히면 막대의 위쪽만 바뀌므로 자리가 겹치면 같은 막대로 본다."""
     seen: list[dict] = []
-    for page in pages:
+    for n, page in enumerate(pages):
         now = bars_in(page, None)
         pairs = sorted((sum(abs(p - q) for p, q in zip(o["frame"], b["frame"])), i, j) for i, o in enumerate(seen) for j, b in enumerate(now)
                        if abs(o["frame"][0] - b["frame"][0]) <= 6 and max(overlap(o["frame"], b["frame"]), overlap(b["frame"], o["frame"])) >= 0.5)
@@ -752,6 +752,12 @@ def unfinished_bar(pages: list[list[dict]]) -> dict | None:
         for _, i, j in pairs:  # 안에 든 목록의 막대를 바깥 것과 합치지 않게 가까운 것끼리 하나씩만 짝짓는다
             if j not in match and i not in match.values():
                 match[j] = i
+        if n == 1:  # 펼친 직후의 Duo는 목록이 옆으로 옮겨 자리를 잡는다. 높이와 쪽수가 같은 짝이 하나뿐이면 같은 막대다
+            old, new = [i for i in range(len(seen)) if i not in match.values()], [j for j in range(len(now)) if j not in match]
+            if len(old) == len(new) == 1:
+                o, b = seen[old[0]], now[new[0]]
+                if o["pages"] == b["pages"] and all(abs(o["frame"][k] - b["frame"][k]) <= 6 for k in (1, 3)):
+                    match[new[0]] = old[0]
         for j, b in enumerate(now):
             if j not in match:
                 seen.append({"low": 100, "high": 0})
@@ -825,22 +831,24 @@ def count_in(t, parts: list[dict]) -> int | None:
     if None in boxes:
         return None
 
-    def at(e):
-        """이 요소가 걸친 목록의 번호들. 가장자리에 잘린 줄도 넣는다 — 조용히 빼면 실제보다 적게 센다."""
+    def at(e, els):
+        """이 요소가 걸친 목록의 번호들. 가장자리에 잘린 줄도 넣는다 — 조용히 빼면 실제보다 적게 센다.
+        제목이 접히면 목록이 위로 넓어지므로 그 화면에서의 자리로 본다."""
         x, y, w, h = e["frame"]
-        return {i for i, b in enumerate(boxes) if b[0] <= x + w / 2 <= b[0] + b[2] and min(y + h, b[1] + b[3]) - max(y, b[1]) > 1}
+        now = [next((o["frame"] for o in els if p["inside"] and o["id"] == p["inside"]), p["box"]) for p in parts]
+        return {i for i, b in enumerate(now) if b[0] <= x + w / 2 <= b[0] + b[2] and min(y + h, b[1] + b[3]) - max(y, b[1]) > 1}
 
     where: dict[tuple, set] = {}
     for p in parts:
         for els in p["pages"]:
             for e in find(els, t):
-                if len(at(e)) != 1:  # 목록 밖에 있거나 두 목록에 걸쳐 있다
+                if len(at(e, els)) != 1:  # 목록 밖에 있거나 두 목록에 걸쳐 있다
                     return None
-                where.setdefault(_key(e), set()).update(at(e))
+                where.setdefault(_key(e), set()).update(at(e, els))
     for k in where.values():  # 목록 자리가 겹치거나 위아래로 나뉘면, 한쪽에서 밀려난 줄인지 다른 쪽 줄인지 알 수 없다
         if any(boxes[i][0] < boxes[j][0] + boxes[j][2] and boxes[j][0] < boxes[i][0] + boxes[i][2] for i in k for j in k if i < j):
             return None
-    got = [count_rows(t, [[e for e in els if e["type"] == "Application" or i in at(e)] for els in p["pages"][p["top"]:]]) for i, p in enumerate(parts)]
+    got = [count_rows(t, [[e for e in els if e["type"] == "Application" or i in at(e, els)] for els in p["pages"][p["top"]:]]) for i, p in enumerate(parts)]
     return None if None in got else sum(got)
 
 

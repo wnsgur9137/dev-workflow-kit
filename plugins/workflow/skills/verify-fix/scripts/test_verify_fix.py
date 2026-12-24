@@ -640,6 +640,10 @@ class Device(Base):
         self.assertIsNone(vf.unfinished_bar(moved))
         self.assertIsNone(vf.unfinished_bar([[bar(3, 0)], [bar(3, 50, y=20.0, h=790.0)], [bar(3, 100, y=20.0, h=790.0)]]))  # 제목이 접힘
         self.assertIsNone(vf.unfinished_bar([p + [bar(1, 0, 160.0)] for p in moved]))
+        self.assertIsNone(vf.unfinished_bar([[bar(3, 0, 834.0)], [bar(3, 0, 918.0)], [bar(3, 100, 918.0)]]))  # 펼친 직후 자리를 잡음
+        self.assertTrue(vf.unfinished_bar([[bar(3, 0, 834.0)], [bar(4, 0, 918.0)], [bar(4, 100, 918.0)]]))
+        self.assertTrue(vf.unfinished_bar([[bar(3, 0, 918.0)], [bar(3, 0, 918.0), bar(3, 0, 834.0)], [bar(3, 100, 918.0), bar(3, 0, 834.0)]]))
+        self.assertTrue(vf.unfinished_bar([[bar(3, 0, 918.0)], [bar(3, 0, 918.0)], [bar(3, 100, 834.0)]]))
         self.assertTrue(vf.unfinished_bar([p + [bar(4, 0, 160.0)] for p in moved]))
         self.assertTrue(vf.unfinished_bar([[bar(3, a, h=380.0), bar(3, 0, y=450.0, h=360.0)] for a in (0, 50, 100)]))  # 위아래
         self.assertEqual(vf.scroll_bars([dict(bar(0, 0), frame=[0.0] * 4), el("Volume", type="Slider", value="30%")]), [])
@@ -691,7 +695,7 @@ class Device(Base):
     def test_stacked_lists_are_counted_once(self):
         def part(i, rows):
             page = [APP, *[el(r, id=r, y=y) for r, y in rows]]
-            return {"pages": [page], "top": 0, "box": [[0.0, 0.0, 400.0, 150.0], [0.0, 150.0, 400.0, 100.0]][i]}
+            return {"pages": [page], "top": 0, "inside": None, "box": [[0.0, 0.0, 400.0, 150.0], [0.0, 150.0, 400.0, 100.0]][i]}
         rows = [("a", 20.0), ("x", 60.0), ("b", 200.0)]
         self.assertEqual(vf.count_in({"id": "x"}, [part(0, rows), part(1, rows)]), 1)
         self.assertIsNone(vf.count_in({"id": "x"}, [part(0, rows), dict(part(1, rows), box=[0.0, 0.0, 400.0, 250.0])]))
@@ -707,13 +711,23 @@ class Device(Base):
             return dict(el("x", id="x"), frame=[left, y, w, h])
 
         def count(*els):
-            return vf.count_in({"id": "x"}, [{"pages": [[big, *els]], "top": 0, "box": b} for b in boxes])
+            return vf.count_in({"id": "x"}, [{"pages": [[big, *els]], "top": 0, "inside": None, "box": b} for b in boxes])
         self.assertEqual(count(x(0.0, 200.0)), 1)
         self.assertEqual(count(x(0.0, 200.0), x(198.0, 300.0, w=204.0)), 2)  # 목록보다 조금 넓은 줄
         self.assertEqual(count(x(0.0, 200.0), x(200.0, 400.0, h=320.0)), 2)  # 온전히 보이는 적이 없는 큰 카드
         self.assertIsNone(count(x(15.0, 200.0, w=370.0)))                    # 두 목록에 걸쳐 떠 있는 버튼
         self.assertEqual(count(x(0.0, 480.0)), 1)                            # 가장자리에 잘린 줄
         self.assertIsNone(count(x(0.0, 200.0), x(0.0, 40.0, w=400.0)))       # 목록 밖의 머리말
+
+    def test_count_follows_a_growing_list(self):
+        """제목이 접혀 목록이 위로 넓어진다. 처음 자리로만 보면 위쪽 줄이 목록 밖이 된다."""
+        def page(top, y):
+            return [APP, dict(el("", id="L"), frame=[0.0, top, 200.0, 250.0 - top]), dict(el("", id="R"), frame=[200.0, 0.0, 200.0, 250.0]),
+                    *[dict(el(n, id=n), frame=[0.0, y + 30 * i, 200.0, 20.0]) for i, n in enumerate("abxcd")]]
+        pages = [page(100.0, 110.0), page(20.0, 30.0)]
+        parts = [{"pages": pages, "top": 0, "inside": "L", "box": [0.0, 100.0, 200.0, 150.0]},
+                 {"pages": pages[-1:], "top": 0, "inside": "R", "box": [200.0, 0.0, 200.0, 250.0]}]
+        self.assertEqual(vf.count_in({"id": "a"}, parts), 1)
 
     def test_short_list_needs_room_below(self):
         ten, S = [f"r{i}" for i in range(20)], self.screen
