@@ -66,6 +66,8 @@ class FakeDevice:
         self.up_works = True
         self.toast_until = 0  # 이 시각까지 알림이 떠 있다
         self.title_moves = False
+        self.reads = 0
+        self.blank = 0    # 앱을 켠 뒤 이만큼 읽을 때까지 막대의 자리가 비어 있다
         self.bars = True  # 스크롤 막대가 요소로 나오는지
         self.stride = 2  # 한 번에 넘어가는 줄 수. 0이면 미는 자리가 목록이 아닌 것
 
@@ -94,6 +96,7 @@ class FakeDevice:
     def run_cmd(self, cmd, timeout=0, check=True):
         if "launch" in cmd:
             self.up, self.screen, self.pos, self.side_pos = True, "home", 0, 0
+            self.reads = 0
             self.hit("launch")
             return subprocess.CompletedProcess(cmd, 0, "b: 42\n", "")
         if cmd[0] == "ps":
@@ -132,6 +135,9 @@ class FakeDevice:
             n = len(self.app.side)
             if self.bars:
                 extra += [dict(el("Vertical scroll bar, %d pages" % (-(-n // 3)), type="Slider", value=f"{round(100 * self.side_pos / max(1, n - 3))}%"), frame=[370.0, 90.0, 30.0, 160.0])] * 2
+                self.reads += 1
+                if self.reads <= self.blank:
+                    extra[-2:] = [dict(el("0 pages", type="Slider", value="0%"), frame=[0.0] * 4)] * 2
             extra += [at(el(f"옆 {r}", id=r, y=100 + 50 * i), 260.0) for i, r in enumerate(self.app.side[self.side_pos:self.side_pos + 3])]
         return [APP, el("목록", y=20)] + extra + [el(f"줄 {r}", id=r, y=100 + 50 * i) for i, r in enumerate(self.app.rows[self.pos:self.pos + 3])]
 
@@ -362,6 +368,11 @@ class EndToEnd(Base):
         self.assertEqual(self.verdict(*apps(), [both])[0], 1)
         self.assertEqual(self.verdict(*apps(side_stuck=True), [both])[0], 3)
         self.assertEqual(self.verdict(FakeApp(["x", *GOOD], side=side[:4]), FakeApp(GOOD, side=side[:4]), [both])[0], 0)
+        for blank, why in ((8, "끝까지 보지 않은 목록"), (10**6, "막대의 자리를 읽지 못해")):  # 막대의 자리가 늦게 채워지거나 끝내 비어 있다
+            self.dev.blank = blank
+            rc, out, _ = self.verdict(*apps(), [claim(scroll_inside="list")])
+            self.assertEqual((rc, why in out), (3, True), out)
+        self.dev.blank = 0
         self.dev.bars = False  # 막대를 숨기면 화면이 작아(3줄) 보조 확인도 못 한다 — 모두 적어야 한다
         self.assertEqual(self.verdict(*apps(), [both])[0], 1)
         self.dev.bars = True

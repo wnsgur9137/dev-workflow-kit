@@ -661,6 +661,11 @@ def scroll_bars(page: list[dict]) -> list[dict]:
     return list(out.values())
 
 
+def blank_bar(page: list[dict]) -> bool:
+    """막대의 자리가 아직 비어 있는지. 화면이 뜬 뒤 처음 읽으면 모든 막대가 `0 pages`, 0×0으로 나온다(2026-12-24 실측)."""
+    return any(e["type"] == "Slider" and e["frame"][2:] == [0, 0] and re.fullmatch(r"\d+\s*%", e["value"]) for e in page)
+
+
 def overlap(a: list[float], b: list[float]) -> float:
     """b의 세로 길이 가운데 a와 겹치는 비율."""
     return max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])) / b[3] if b[3] else 0.0
@@ -1115,6 +1120,10 @@ class Session:
                "span": None, "box": next((e["frame"] for e in pages[0] if inside and e["id"] == inside), None)}
         if not scans(claim):
             return got
+        end = clock() + 6
+        while blank_bar(pages[0]) and clock() < end:
+            sleep(0.5)
+            pages[0] = keep(self.settle())
 
         def stop(why):
             got.update(ended=False, why=why)
@@ -1184,6 +1193,9 @@ def trust_end(claim: dict, visits: list[dict]) -> None:
         spans = [x["span"] for x in v["parts"] if x["span"]] or everywhere
         v.update(sum_up(v["parts"]))
         if not v["ended"]:
+            continue
+        if blank_bar(v["pages"][-1]):
+            v.update(ended=False, why="스크롤 막대의 자리를 읽지 못해, 끝까지 보지 않은 목록이 있는지 알 수 없음")
             continue
         bar, name = unfinished_bar(v["pages"]), unseen_list(
             v["pages"], spans, [x["box"] for x in v["parts"] if x["box"] and x["ended"] and not x["moved"]])
