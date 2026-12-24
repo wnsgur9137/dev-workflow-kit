@@ -21,6 +21,7 @@ tags: [moc]
 | `/workflow:orchestrate` | [[orchestrate]] |
 | `/workflow:auto-review` | [[auto-review]] |
 | `/workflow:design-review` | [[design-review]] |
+| `/workflow:verify-fix` | [[verify-fix]] |
 
 - 설정·의존성: [[설정]] · GitHub MCP에서 gh로: [[GitHub MCP]] · 리뷰 기준·출력 형식: [[커스터마이징]]
 
