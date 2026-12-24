@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-24
+
+### 추가
+- `verify-fix`: **iPhone Duo의 자세별 확인.** `--device="iPhone Duo"`로 전용 Duo 시뮬레이터를 만들고, 시나리오의 `postures`(닫힘·펼침)마다 수정 전과 후를 비교해 판정을 따로 냅니다. 조작 `fold`로 앱을 쓰는 도중에 접고 펴서, 이때 내용이 사라지거나 앱이 꺼지는 버그도 확인합니다.
+
+### 변경
+- `verify-fix`: `--device`를 주지 않으면 전용 기기 가운데 Duo는 고르지 않습니다.
+- `verify-fix`: 스크린샷을 찍지 못하면 실행 기록에 남기고, 그 사진으로 눈으로 판단할 것은 확인 못 함으로 둡니다.
+
 ## [4.1.1] - 2026-12-24
 
 ### 수정
@@ -242,7 +251,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v4.1.1...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v4.2.0...HEAD
+[4.2.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.2.0
 [4.1.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.1.1
 [4.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.1.0
 [4.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.0.0
