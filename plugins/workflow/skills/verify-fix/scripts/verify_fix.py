@@ -651,8 +651,8 @@ def scroll_bars(page: list[dict]) -> list[dict]:
     for e in page:
         at, n = re.fullmatch(r"(\d+)\s*%", e["value"]), re.search(r"\d+", re.sub(r"(?<=\d)[.,\s](?=\d{3})", "", e["label"]))
         x, y, w, h = e["frame"]
-        if app and not (0 <= x + w / 2 <= app[2] and 0 <= y + h / 2 <= app[3]):
-            continue  # 화면 밖에 걸린 다른 쪽의 막대
+        if app and not (0 <= x + w / 2 <= max(app[2:]) and 0 <= y + h / 2 <= max(app[2:])):
+            continue  # 화면 밖에 걸린 다른 쪽의 막대. 펼친 Duo는 앱의 가로·세로가 뒤바뀌어 오므로 긴 쪽으로 본다
         if e["type"] == "Slider" and at and n and w > 0 and h > 0 and re.search(r"[^\W\d]", e["label"]) and max(w, h) > 2 * min(w, h):
             out[tuple(e["frame"])] = {"frame": e["frame"], "down": h > w, "pages": int(n[0]), "at": int(at[1])}
     return list(out.values())
@@ -689,11 +689,9 @@ def unfinished_bar(pages: list[list[dict]]) -> dict | None:
 
 
 def one_page(page: list[dict], box: list[float] | None) -> bool:
-    """민 목록이 한 화면에 다 보이는지. 막대가 그 목록의 것이어야 한다 — 안에 든 입력란이나 옆 메뉴의 짧은 막대는 근거가 아니다."""
-    app = next((e["frame"] for e in page if e["type"] == "Application"), None)
-    area = box or app
-    bars = [b for b in bars_in(page, box) if area and b["frame"][3] >= area[3] / 2 and (box or b["frame"][0] >= app[2] / 2)]
-    return bool(bars) and all(b["pages"] == 1 for b in bars_in(page, box))
+    """민 목록(scroll_inside)이 한 화면에 다 보이는지. 자리를 모르면 옆 메뉴나 입력란의 짧은 막대일 수 있어 근거로 쓰지 않는다."""
+    bars = bars_in(page, box) if box else []
+    return any(b["frame"][3] >= box[3] / 2 for b in bars) and all(b["pages"] == 1 for b in bars)
 
 
 def unseen_list(pages: list[list[dict]], spans: list[tuple[float, float]]) -> str | None:
@@ -711,10 +709,9 @@ def unseen_list(pages: list[list[dict]], spans: list[tuple[float, float]]) -> st
     floor = min([app[3]] + [e["frame"][1] for e in still if e["frame"][2] >= app[2] * 0.7 and e["frame"][1] > app[3] * 0.6])
     bars = bars_in(pages[-1], None)
 
-    def has_bar(e):  # 막대가 있는 목록은 unfinished_bar가 본다. 사이에 민 목록이 있으면 그 막대는 이 줄의 것이 아니다
-        x, y = e["frame"][0] + e["frame"][2] / 2, e["frame"][1] + e["frame"][3] / 2
-        return any(x <= b["frame"][0] + b["frame"][2] and b["frame"][1] <= y <= b["frame"][1] + b["frame"][3]
-                   and not any(x < (p + q) / 2 < b["frame"][0] + b["frame"][2] for p, q in spans) for b in bars)
+    def has_bar(e):  # 막대가 있는 목록은 unfinished_bar가 본다. 오른쪽 끝이 막대에 닿는 줄만 그 막대의 목록으로 본다
+        x, y, w, h = e["frame"]
+        return any(-40 <= b["frame"][0] - x - w <= 40 and b["frame"][1] <= y + h / 2 <= b["frame"][1] + b["frame"][3] for b in bars)
 
     columns: dict[int, dict[int, dict]] = {}
     for e in still:
@@ -756,20 +753,19 @@ def count_in(t, parts: list[dict]) -> int | None:
         return None
 
     def at(e):
-        """온전히 들어 있는 목록의 번호들. 가장자리에 잘린 줄은 어느 목록에도 넣지 않는다(다른 화면에 온전히 나온다)."""
+        """이 요소가 걸친 목록의 번호들. 가장자리에 잘린 줄도 넣는다 — 조용히 빼면 실제보다 적게 센다."""
         x, y, w, h = e["frame"]
-        return [i for i, b in enumerate(boxes) if b[0] - 1 <= x and x + w <= b[0] + b[2] + 1 and b[1] - 1 <= y and y + h <= b[1] + b[3] + 1]
+        return {i for i, b in enumerate(boxes) if b[0] <= x + w / 2 <= b[0] + b[2] and min(y + h, b[1] + b[3]) - max(y, b[1]) > 1}
 
     where: dict[tuple, set] = {}
     for p in parts:
         for els in p["pages"]:
             for e in find(els, t):
-                if len(at(e)) > 1:  # 목록 자리가 서로 겹친다
+                if not at(e):  # 목록 밖에도 있다
                     return None
                 where.setdefault(_key(e), set()).update(at(e))
-    for k in where.values():
-        stacked = any(boxes[i][0] < boxes[j][0] + boxes[j][2] and boxes[j][0] < boxes[i][0] + boxes[i][2] for i in k for j in k if i < j)
-        if not k or stacked:  # 목록 밖에만 있거나, 위아래 목록 가운데 어느 쪽 줄인지 알 수 없다
+    for k in where.values():  # 목록 자리가 겹치거나 위아래로 나뉘면, 한쪽에서 밀려난 줄인지 다른 쪽 줄인지 알 수 없다
+        if any(boxes[i][0] < boxes[j][0] + boxes[j][2] and boxes[j][0] < boxes[i][0] + boxes[i][2] for i in k for j in k if i < j):
             return None
     got = [count_rows(t, [[e for e in els if e["type"] == "Application" or i in at(e)] for els in p["pages"][p["top"]:]]) for i, p in enumerate(parts)]
     return None if None in got else sum(got)
