@@ -712,14 +712,22 @@ def scroll_bars(page: list[dict]) -> list[dict]:
     막대를 숨긴 목록은 나오지 않는다."""
     out = {}
     app = next((e["frame"] for e in page if e["type"] == "Application"), None)
+    right, bottom = app[2:] if app else (0, 0)
+    if app and min(right, bottom) > 0.6 * max(right, bottom):  # 펼친 Duo는 앱의 가로·세로가 뒤바뀌어 올 수 있다(iPhone은 0.6 아래)
+        right = bottom = max(right, bottom)
     for e in page:
         at, n = re.fullmatch(r"(\d+)\s*%", e["value"]), re.search(r"\d+", re.sub(r"(?<=\d)[.,\s](?=\d{3})", "", e["label"]))
         x, y, w, h = e["frame"]
-        if app and not (0 <= x + w / 2 <= app[2] and 0 <= y + h / 2 <= app[3]):
+        if app and not (0 <= x + w / 2 <= right and 0 <= y + h / 2 <= bottom):
             continue  # 화면 밖에 걸린 다른 쪽의 막대
         if e["type"] == "Slider" and at and n and w > 0 and h > 0 and re.search(r"[^\W\d]", e["label"]) and max(w, h) > 2 * min(w, h):
             out[tuple(e["frame"])] = {"frame": e["frame"], "down": h > w, "pages": int(n[0]), "at": int(at[1])}
     return list(out.values())
+
+
+def blank_bar(page: list[dict]) -> bool:
+    """막대의 자리가 아직 비어 있는지. 화면이 뜬 뒤 처음 읽으면 모든 막대가 `0 pages`, 0×0으로 나온다(2026-12-24 실측)."""
+    return any(e["type"] == "Slider" and e["frame"][2:] == [0, 0] and re.fullmatch(r"\d+\s*%", e["value"]) for e in page)
 
 
 def overlap(a: list[float], b: list[float]) -> float:
@@ -753,16 +761,15 @@ def unfinished_bar(pages: list[list[dict]]) -> dict | None:
 
 
 def one_page(page: list[dict], box: list[float] | None) -> bool:
-    """민 목록이 한 화면에 다 보이는지. 막대가 그 목록의 것이어야 한다 — 안에 든 입력란이나 옆 메뉴의 짧은 막대는 근거가 아니다."""
-    app = next((e["frame"] for e in page if e["type"] == "Application"), None)
-    area = box or app
-    bars = [b for b in bars_in(page, box) if area and b["frame"][3] >= area[3] / 2 and (box or b["frame"][0] >= app[2] / 2)]
-    return bool(bars) and all(b["pages"] == 1 for b in bars_in(page, box))
+    """민 목록(scroll_inside)이 한 화면에 다 보이는지. 자리를 모르면 옆 메뉴나 입력란의 짧은 막대일 수 있어 근거로 쓰지 않는다."""
+    bars = bars_in(page, box) if box else []
+    return any(b["frame"][3] >= box[3] / 2 for b in bars) and all(b["pages"] == 1 for b in bars)
 
 
-def unseen_list(pages: list[list[dict]], spans: list[tuple[float, float]]) -> str | None:
+def unseen_list(pages: list[list[dict]], spans: list[tuple[float, float]], short: list[list[float]] = ()) -> str | None:
     """막대를 숨긴 목록을 위한 보조 확인. 민 자리(spans)의 옆에 왼쪽 끝과 간격이 고른 줄이 셋 넘게, 움직이지 않은 채 화면 아래까지 차 있으면
-    그 맨 아래 줄의 이름. 줄이 아래까지 차지 않는 옆 메뉴와 하나씩 떠 있는 버튼은 목록으로 보지 않는다."""
+    그 맨 아래 줄의 이름. 줄이 아래까지 차지 않는 옆 메뉴와 하나씩 떠 있는 버튼은 목록으로 보지 않는다.
+    short는 한 화면에 다 보인다고 이미 확인한 목록의 자리."""
     app = next((e["frame"] for e in pages[-1] if e["type"] == "Application"), None)
     if not app or not spans:
         return None
@@ -775,14 +782,13 @@ def unseen_list(pages: list[list[dict]], spans: list[tuple[float, float]]) -> st
     floor = min([app[3]] + [e["frame"][1] for e in still if e["frame"][2] >= app[2] * 0.7 and e["frame"][1] > app[3] * 0.6])
     bars = bars_in(pages[-1], None)
 
-    def has_bar(e):  # 막대가 있는 목록은 unfinished_bar가 본다. 사이에 민 목록이 있으면 그 막대는 이 줄의 것이 아니다
-        x, y = e["frame"][0] + e["frame"][2] / 2, e["frame"][1] + e["frame"][3] / 2
-        return any(x <= b["frame"][0] + b["frame"][2] and b["frame"][1] <= y <= b["frame"][1] + b["frame"][3]
-                   and not any(x < (p + q) / 2 < b["frame"][0] + b["frame"][2] for p, q in spans) for b in bars)
+    def known(e):  # 막대가 있는 목록은 unfinished_bar가 본다. 오른쪽 끝이 막대에 닿는 줄만 그 막대의 목록으로 본다
+        x, y, w, h = e["frame"]
+        return any(b[0] <= x + w / 2 <= b[0] + b[2] and b[1] <= y + h / 2 <= b[1] + b[3] for b in short) or any(-40 <= b["frame"][0] - x - w <= 40 and b["frame"][1] <= y + h / 2 <= b["frame"][1] + b["frame"][3] for b in bars)
 
     columns: dict[int, dict[int, dict]] = {}
     for e in still:
-        if (e["label"] or e["value"] or e["id"]) and not within(e, spans) and e["frame"][1] < floor and e["type"] != "Slider" and not has_bar(e):
+        if (e["label"] or e["value"] or e["id"]) and not within(e, spans) and e["frame"][1] < floor and e["type"] != "Slider" and not known(e):
             columns.setdefault(round(e["frame"][0] / 4), {})[round(e["frame"][1])] = e
     for col in columns.values():
         ys = sorted(col, reverse=True)
@@ -820,20 +826,19 @@ def count_in(t, parts: list[dict]) -> int | None:
         return None
 
     def at(e):
-        """온전히 들어 있는 목록의 번호들. 가장자리에 잘린 줄은 어느 목록에도 넣지 않는다(다른 화면에 온전히 나온다)."""
+        """이 요소가 걸친 목록의 번호들. 가장자리에 잘린 줄도 넣는다 — 조용히 빼면 실제보다 적게 센다."""
         x, y, w, h = e["frame"]
-        return [i for i, b in enumerate(boxes) if b[0] - 1 <= x and x + w <= b[0] + b[2] + 1 and b[1] - 1 <= y and y + h <= b[1] + b[3] + 1]
+        return {i for i, b in enumerate(boxes) if b[0] <= x + w / 2 <= b[0] + b[2] and min(y + h, b[1] + b[3]) - max(y, b[1]) > 1}
 
     where: dict[tuple, set] = {}
     for p in parts:
         for els in p["pages"]:
             for e in find(els, t):
-                if len(at(e)) > 1:  # 목록 자리가 서로 겹친다
+                if len(at(e)) != 1:  # 목록 밖에 있거나 두 목록에 걸쳐 있다
                     return None
                 where.setdefault(_key(e), set()).update(at(e))
-    for k in where.values():
-        stacked = any(boxes[i][0] < boxes[j][0] + boxes[j][2] and boxes[j][0] < boxes[i][0] + boxes[i][2] for i in k for j in k if i < j)
-        if not k or stacked:  # 목록 밖에만 있거나, 위아래 목록 가운데 어느 쪽 줄인지 알 수 없다
+    for k in where.values():  # 목록 자리가 겹치거나 위아래로 나뉘면, 한쪽에서 밀려난 줄인지 다른 쪽 줄인지 알 수 없다
+        if any(boxes[i][0] < boxes[j][0] + boxes[j][2] and boxes[j][0] < boxes[i][0] + boxes[i][2] for i in k for j in k if i < j):
             return None
     got = [count_rows(t, [[e for e in els if e["type"] == "Application" or i in at(e)] for els in p["pages"][p["top"]:]]) for i, p in enumerate(parts)]
     return None if None in got else sum(got)
@@ -1235,6 +1240,10 @@ class Session:
                "span": None, "box": next((e["frame"] for e in pages[0] if inside and e["id"] == inside), None)}
         if not scans(claim):
             return got
+        end = clock() + 6
+        while blank_bar(pages[0]) and clock() < end:
+            sleep(0.5)
+            pages[0] = keep(self.settle())
 
         def stop(why):
             got.update(ended=False, why=why)
@@ -1305,7 +1314,11 @@ def trust_end(claim: dict, visits: list[dict]) -> None:
         v.update(sum_up(v["parts"]))
         if not v["ended"]:
             continue
-        bar, name = unfinished_bar(v["pages"]), unseen_list(v["pages"], spans)
+        if blank_bar(v["pages"][-1]):
+            v.update(ended=False, why="스크롤 막대의 자리를 읽지 못해, 끝까지 보지 않은 목록이 있는지 알 수 없음")
+            continue
+        bar, name = unfinished_bar(v["pages"]), unseen_list(
+            v["pages"], spans, [x["box"] for x in v["parts"] if x["box"] and x["ended"] and not x["moved"]])
         if bar or name:
             where = "막대 위치 x {:.0f}, y {:.0f}~{:.0f}".format(bar["frame"][0], bar["frame"][1], bar["frame"][1] + bar["frame"][3]) if bar else f"'{name}'이(가) 있는 쪽"
             v.update(ended=False, why=f"끝까지 보지 않은 목록이 있음({where}) — scroll_inside에 화면의 목록을 모두 적으세요")
