@@ -571,28 +571,47 @@ def shift(a: list[dict], b: list[dict]) -> float | None:
     for by in sorted(moved, key=lambda d: (-moved[d], -abs(d))):  # 접히는 제목과 줄이 따로 움직일 수 있어 거리마다 본다
         new = [y - by for k, y in yb.items() if k not in both]
         inside = [y for y in new if (y < max(old) - 2 if by < 0 else y > min(old) + 2)]
-        if len(inside) * 2 <= len(new):
+        if not inside or len(inside) < moved[by] >= 3:  # 여러 줄이 함께 움직였으면 새로 뜬 버튼·제목 한둘은 봐준다
             return by
     return None
 
 
-def only_vanished(a: list[dict], b: list[dict]) -> bool:
-    """움직이지 않고 무언가 사라지기만 했는지(저절로 닫히는 알림 등)."""
-    had = {(_key(e), round(e["frame"][1])) for e in a}
-    return all((_key(e), round(e["frame"][1])) in had for e in b)
+def _spots(els: list[dict]) -> set:
+    return {(_key(e), round(e["frame"][1])) for e in els}
 
 
-def short_list(page: list[dict], moving: list[list[dict]]) -> bool:
+def in_place(pages: list[list[dict]], cur: list[dict]) -> bool:
+    """스크롤되지 않고 제자리에서 바뀌기만 했는지: 알림이 사라졌거나, 줄은 대부분 그대로인데 글자 몇 개가 바뀌었다.
+    제목·탭 막대는 건너뛰어도 제자리라, 지난 화면들에서 늘 제자리였던 것을 뺀 줄로 본다."""
+    if _spots(cur) <= _spots(pages[-1]):
+        return True
+    rows = _spots(pages[-1]) - set.intersection(*map(_spots, pages))
+    return len(rows & _spots(cur)) * 2 > len(rows)
+
+
+def short_list(page: list[dict], moving: list[list[dict]], inside: str | None = None) -> bool:
     """밀어도 그대로인 화면이 '목록이 짧아서'인지. moving은 같은 조작으로 돈, 스크롤된 화면들이다. 거기서 늘 제자리인 것
     (제목·탭 막대)을 뺀 내용의 아래에 한 줄 넘게 빈 자리가 있어야 한다. 스크롤이 막힌 긴 목록은 아래까지 차 있다."""
     app = next((e["frame"] for e in page if e["type"] == "Application"), None)
     if not app or not moving:
         return False
-    fixed = set.intersection(*({(_key(e), round(e["frame"][1])) for e in p} for p in moving))
-    bars = [e for e in page if (_key(e), round(e["frame"][1])) in fixed]
-    rows = [e for e in page if e not in bars and 0 < e["frame"][3] < app[3] / 2]
-    floor = min([e["frame"][1] for e in bars if e["frame"][1] > app[3] * 0.7], default=app[3])
-    return max((e["frame"][1] + e["frame"][3] for e in rows), default=0) + 60 <= floor
+
+    def spot(e):  # 탭의 배지처럼 값만 바뀐 것은 같은 것으로 본다
+        return e["type"], e["id"], e["label"], "" if e["id"] or e["label"] else e["value"], round(e["frame"][1])
+
+    def bottom(e):
+        return e["frame"][1] + e["frame"][3]
+
+    def wraps(e):  # 목록 전체를 감싼 묶음
+        return e["type"] == "Application" or inside and e["id"] == inside or (
+            e["frame"][3] >= app[3] / 2 and not e["label"] and not e["value"] and bottom(e) <= app[3] + 1)
+
+    fixed = set.intersection(*({spot(e) for e in p} for p in moving))
+    bars = [e for e in page if spot(e) in fixed and not wraps(e)]
+    rows = [e for e in page if spot(e) not in fixed and not wraps(e) and e["frame"][3] > 0]
+    floor = min([app[3]] + [e["frame"][1] for e in bars if e["frame"][1] > app[3] * 0.7]
+                + [bottom(e) for e in page if inside and e["id"] == inside])
+    return max(map(bottom, rows), default=0) + 60 <= floor
 
 
 def count_rows(t, pages: list[list[dict]]) -> int | None:
@@ -963,13 +982,13 @@ class Session:
                     sleep(1)
                     continue
                 sure = False
-                by, gone = shift(pages[-1], cur), only_vanished(pages[-1], cur)
+                by, still = shift(pages[-1], cur), in_place(pages, cur)
                 pages.append(cur)
                 if by is not None:
                     moved = True
                     if once:
                         return True, ""
-                elif not gone and direction == "down":
+                elif not still and direction == "down":
                     return moved, "한 번에 너무 많이 넘어가 건너뛴 곳이 있을 수 있음"
             return moved, "끝까지 내리지 못함"
 
@@ -994,7 +1013,7 @@ def trust_end(claim: dict, visits: list[dict]) -> None:
     """밀어도 그대로면 '다 보았다'인지 '미는 자리가 목록이 아니다'인지 알 수 없어, 목록이 짧다는 증거가 없으면 모름으로 둔다."""
     moving = [p for v in visits if v.get("moved") for p in v["pages"]]
     for v in visits:
-        if v["state"] == "done" and scans(claim) and v["ended"] and not v["moved"] and not short_list(v["pages"][-1], moving):
+        if v["state"] == "done" and scans(claim) and v["ended"] and not v["moved"] and not short_list(v["pages"][-1], moving, claim.get("scroll_inside")):
             v.update(ended=False, why="밀어도 화면이 움직이지 않음 — 스크롤이 없는 화면이면 scan: false, 일부만 스크롤되면 scroll_inside")
 
 

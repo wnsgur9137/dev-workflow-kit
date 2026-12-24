@@ -474,6 +474,40 @@ class Device(Base):
         run = Path(self.cli("rundir", "o/r")[1].strip())
         self.assertEqual(self.cli("app", run, "after", self.make_app("a", "a"))[0], 2)
 
+    @staticmethod
+    def screen(rows, y=100, h=50, *extra):
+        """402×874 화면. 탭 막대가 있고, 줄은 (이름, 화면에서의 세로 위치)로 놓는다."""
+        def at(label, y, h, **kw):
+            return dict(el(label, y=y, **kw), frame=[0.0, float(y), 402.0, float(h)])
+        return [dict(APP, frame=[0.0, 0.0, 402.0, 874.0]), at("목록", 60, 30), at("탭", 800, 50, type="Button")] + [
+            at(r, y + h * i, h) for i, r in enumerate(rows)] + list(extra)
+
+    def test_short_list_needs_room_below(self):
+        ten, S = [f"r{i}" for i in range(20)], self.screen
+        moving = [S(ten[:14]), S(ten[6:])]
+        self.assertTrue(vf.short_list(S(ten[:3]), moving))
+        self.assertTrue(vf.short_list(S([]), moving))
+        self.assertFalse(vf.short_list(S(ten[:14]), moving))
+        badge = [[dict(e, value=str(i)) if e["label"] == "탭" else e for e in p] for i, p in enumerate([S(ten[:3]), *moving])]
+        self.assertTrue(vf.short_list(badge[0], badge[1:]))
+        # 화면 가운데에서 끝나는 목록
+        box = dict(el(id="box", type="ScrollArea"), frame=[0.0, 200.0, 402.0, 300.0])
+        mid = [S(ten[:6], 200, 50, box), S(ten[6:12], 200, 50, box)]
+        self.assertFalse(vf.short_list(mid[0], mid, "box"))
+        self.assertTrue(vf.short_list(S(ten[:2], 200, 50, box), mid, "box"))
+        # 화면 절반보다 큰 카드가 아래에 걸침
+        self.assertFalse(vf.short_list(S(ten[:2], 100, 500), [S(ten[:2], 100, 500), S(ten[1:3], 40, 500)]))
+
+    def test_shift_tells_scroll_from_skip(self):
+        S, rows = self.screen, [f"r{i}" for i in range(40)]
+        top = dict(el("맨 위로"), frame=[300.0, 700.0, 80.0, 40.0])
+        self.assertEqual(vf.shift(S(rows), S(rows, -200, 50, top)), -300)  # 화면 밖 줄까지 모두 나오는 화면에 버튼이 뜸
+        self.assertIsNone(vf.shift(S(rows[:14]), S(rows[20:34])))
+        last, prev = S(rows[26:40]), S(rows[14:28])
+        self.assertTrue(vf.in_place([prev, last], S(["방금" if r == "r30" else r for r in rows[26:40]])))
+        self.assertFalse(vf.in_place([prev, S(rows[10:12], 100, 300)], S(rows[20:22], 100, 300)))
+        self.assertFalse(vf.in_place([prev], last))
+
     def test_stride_follows_small_list(self):
         small = dict(el(id="list", type="ScrollArea"), frame=[0.0, 100.0, 400.0, 200.0])
         self.assertEqual(vf.Session.stride("down", "list", [APP, small]), 0.4)
