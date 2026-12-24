@@ -46,7 +46,8 @@ def claim(**kw):
 class FakeApp:
     """화면이 home → list로 가는 앱. rows는 목록 전체, 한 번에 3줄만 보인다."""
 
-    def __init__(self, rows, crash_on=None, hang_on=None, stuck=False, side=None, side_stuck=False):
+    def __init__(self, rows, crash_on=None, hang_on=None, stuck=False, side=None, side_stuck=False, on_fold=None):
+        self.on_fold = on_fold  # 자세가 바뀔 때 앱에 생기는 일: 새 rows를 돌려주는 함수나 "crash"
         self.stuck = stuck  # 스크롤이 막힘
         self.side, self.side_stuck = side, side_stuck  # 옆에 있는 둘째 목록. --inside-id=side로만 밀린다
         self.rows, self.crash_on, self.hang_on = rows, crash_on, hang_on
@@ -61,11 +62,14 @@ class FakeDevice:
         self.up = False
         self.screen = "home"
         self.pos = self.side_pos = 0
+        self.shown = None
         self.ignore_taps = False
         self.start = 0        # 목록에 들어갔을 때의 위치
         self.up_works = True
         self.toast_until = 0  # 이 시각까지 알림이 떠 있다
         self.title_moves = False
+        self.degrees = None   # Duo의 경첩 각도. None이면 보통 iPhone
+        self.drift = None     # 이 명령 뒤에 밖에서 자세를 바꾼다
         self.reads = 0
         self.blank = 0    # 앱을 켠 뒤 이만큼 읽을 때까지 막대의 자리가 비어 있다
         self.bars = True  # 스크롤 막대가 요소로 나오는지
@@ -83,7 +87,8 @@ class FakeDevice:
         elif a[0] == "terminate":
             self.up = False
         elif a[:2] == ("io", UDID):
-            Path(a[3]).write_bytes(b"png")
+            if self.degrees is None or f"--display={'primary-1' if self.degrees else 'primary'}" in a:
+                Path(a[-1]).write_bytes(b"png")
         elif a[0] == "list" and a[1] == "runtimes":
             types = [{"name": n, "identifier": n} for n in ("iPhone 17 Pro", "iPhone 18", "iPhone 18 Pro", "iPhone 18 Pro Max", "iPhone Duo")]
             out = json.dumps({"runtimes": [
@@ -95,6 +100,7 @@ class FakeDevice:
 
     def run_cmd(self, cmd, timeout=0, check=True):
         if "launch" in cmd:
+            self.up, self.screen, self.pos, self.side_pos, self.shown = True, "home", 0, 0, None
             self.up, self.screen, self.pos, self.side_pos = True, "home", 0, 0
             self.reads = 0
             self.hit("launch")
@@ -109,6 +115,18 @@ class FakeDevice:
 
     def axe(self, udid, *a, timeout=0):
         self.calls.append(a)
+        if a[0] == "displays":
+            w, h = (951, 669) if self.degrees else (466, 678)
+            return {"activeScreen": {"role": "inner" if self.degrees else "outer", "orientation": "landscape" if w > h else "portrait", "width": w, "height": h},
+                    "hinge": {"degrees": self.degrees}}
+        if a[:2] == ("hinge", "set"):
+            if self.degrees != int(a[2]) and self.up and self.app.on_fold == "crash":
+                self.up = False
+            elif self.degrees != int(a[2]) and self.up and self.app.on_fold:
+                self.shown = self.app.on_fold(int(a[2]))
+            self.degrees = int(a[2])
+        if a[0] == self.drift:
+            self.degrees = 180 - self.degrees
         if a[0] == "tap" and not self.ignore_taps:
             self.screen, self.pos = "list", self.start
             self.hit("open")
@@ -129,6 +147,7 @@ class FakeDevice:
             return [APP, el("열기", type="Button")]
         extra = [el("지웠습니다", y=230)] if self.now < self.toast_until else []
         extra += [el("큰 제목", y=60 if self.pos else 90)] if self.title_moves else []
+        rows = self.app.rows if self.shown is None else self.shown
         if self.app.side is not None:
             at = lambda e, x: dict(e, frame=[x, *e["frame"][1:]])
             extra += [dict(el(id="side", type="Group"), frame=[250.0, 90.0, 150.0, 160.0]), dict(el(id="main", type="Group"), frame=[0.0, 90.0, 240.0, 160.0])]
@@ -139,7 +158,7 @@ class FakeDevice:
                 if self.reads <= self.blank:
                     extra[-2:] = [dict(el("0 pages", type="Slider", value="0%"), frame=[0.0] * 4)] * 2
             extra += [at(el(f"옆 {r}", id=r, y=100 + 50 * i), 260.0) for i, r in enumerate(self.app.side[self.side_pos:self.side_pos + 3])]
-        return [APP, el("목록", y=20)] + extra + [el(f"줄 {r}", id=r, y=100 + 50 * i) for i, r in enumerate(self.app.rows[self.pos:self.pos + 3])]
+        return [APP, el("목록", y=20)] + extra + [el(f"줄 {r}", id=r, y=100 + 50 * i) for i, r in enumerate(rows[self.pos:self.pos + 3])]
 
 
 REAL_RUN = dr.run_cmd
@@ -427,6 +446,155 @@ class EndToEnd(Base):
         self.assertEqual([names.count(k) for k in ("uninstall", "keychain", "privacy", "install")], [4, 4, 4, 4])
 
 
+class Duo(Base):
+    def setUp(self):
+        super().setUp()
+        self.dev.degrees = 0
+        self.devices[0]["foldable"] = True
+        p = mock.patch.object(dr, "_duo_set_axe", lambda run, udid, posture: self.dev.axe(udid, "hinge", "set", str(vf.POSTURES[posture][2])))
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def folding(start, to, **kw):
+        return claim(postures=[start], scan=False, steps=[{"tap": "열기", "expect": "목록"}, {"fold": to}], **kw)
+
+    def test_state_lost_while_folding(self):
+        lost, kept = FakeApp(["a"], on_fold=lambda d: ["a", "x"]), FakeApp(["a"])
+        half = FakeApp(["a"], on_fold=lambda d: ["a", "x"] if d else ["a"])  # 닫을 때만 고침
+        both = [self.folding("open", "closed"), self.folding("closed", "open", id="C2")]
+        rc, out, _ = self.verdict(lost, kept, both)
+        self.assertEqual((rc, "| C1 | 펼침 → 닫힘 |" in out), (0, True), out)
+        rc, out, _ = self.verdict(lost, half, both)
+        self.assertEqual((rc, out.count("✅ 고쳐짐"), out.count("❌ 안 고쳐짐")), (1, 1, 1), out)
+        self.assertEqual(self.verdict(lost, FakeApp(["a"], on_fold="crash"), both[:1])[0], 1)
+
+    def test_each_posture_has_its_own_row(self):
+        c = claim(postures=["closed", "open"], scan=False)
+        rc, out, run = self.verdict(FakeApp(["x"]), FakeApp(["a"]), [c])
+        self.assertEqual((rc, "| C1 | 닫힘 |" in out, "| C1 | 펼침 |" in out), (0, True, True), out)
+        self.assertTrue((run / "runs/C1@open/after-2/final.png").exists())
+        self.assertNotIn("스크린샷을 찍지 못함", out)
+
+    def test_start_posture_is_retried_once_but_fold_is_not(self):
+        real, fails = dr._duo_set_axe, [1]
+        def once(run, udid, posture):
+            if fails:
+                fails.pop()
+                raise vf.DRError("켜지지 않음")
+            real(run, udid, posture)
+        with mock.patch.object(dr, "_duo_set_axe", once):
+            self.assertEqual(self.verdict(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])[0], 0)
+        run = self.ready(FakeApp(["a", "x"]), FakeApp(["a"]), [self.folding("open", "closed")])
+        with mock.patch.object(dr, "_axe_hinge", side_effect=vf.DRError("멈춤")) as hinge, mock.patch.object(vf.Session, "app_was_stuck", lambda s: False):
+            self.assertEqual(self.cli("run", run)[0], 1)  # 두 번 잇달아 읽지 못해 멈춘다
+        self.assertEqual(hinge.call_count, 2)
+
+    def test_not_the_apps_fault(self):
+        """앱의 화면은 읽히는데 자세를 못 읽거나 접지 못하면, 앱이 멈춘 것(❌)이 아니라 확인 못 함이다."""
+        real, on = dr.axe, []
+
+        def broken(udid, *a, **k):
+            if a[0] == "displays" and self.dev.up and self.dev.app is self.dev.apps["after"]:
+                raise vf.DRError("못 읽음")
+            return real(udid, *a, **k)
+        run = self.ready(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
+        with mock.patch.object(dr, "axe", broken):
+            self.cli("run", run)
+        self.assertEqual(self.cli("verdict", run)[0], 3)
+        self.assertEqual(self.cli("finish", run)[0], 0)
+        run = self.ready(FakeApp(["a", "x"]), FakeApp(["a"]), [self.folding("open", "closed")])
+        hinge = dr._axe_hinge
+
+        def stuck(udid, degrees, display):
+            if self.dev.up and self.dev.app is self.dev.apps["after"]:
+                raise vf.DRError("켜지지 않음")
+            return hinge(udid, degrees, display)
+        with mock.patch.object(dr, "_axe_hinge", stuck):
+            self.cli("run", run)
+        self.assertEqual(self.cli("verdict", run)[0], 3)
+
+    def test_read_failure_while_turning_is_not_fatal(self):
+        """방향을 기다리다 읽기가 실패해도 실행이 끊기거나 앱이 멈춘 것(❌)으로 세지 않는다. 두 번 모두 그래도 같다."""
+        real, ui, late, launch, ready = dr.axe, dr.ui_elements, [], dr.run_cmd, []
+
+        def run_cmd(cmd, *a, **k):
+            if "launch" in cmd:
+                late[:] = [1]
+                ready.append(1)
+            return launch(cmd, *a, **k)
+
+        def turned(udid, *a, **k):
+            r = real(udid, *a, **k)
+            if a[0] == "displays" and self.dev.up and self.dev.app is self.dev.apps["after"] and late == [1]:
+                late.append(2)
+                r = {**r, "activeScreen": {**r["activeScreen"], "orientation": "portrait"}}
+            return r
+
+        def read(udid):
+            if late == [1, 2]:
+                late.append(3)
+                raise vf.DRError("시간 초과")
+            return ui(udid)
+        run = self.ready(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
+        with mock.patch.object(dr, "axe", turned), mock.patch.object(dr, "ui_elements", read), mock.patch.object(dr, "run_cmd", run_cmd):
+            self.assertEqual(self.cli("run", run)[0], 0)
+        self.assertEqual((late, len(ready)), ([1, 2, 3], 4))
+        self.assertEqual(self.cli("verdict", run)[0], 3)
+
+    def test_other_orientation_is_unknown(self):
+        real = dr.axe
+
+        def turned(udid, *a, **k):
+            r = real(udid, *a, **k)
+            if a[0] == "displays" and self.dev.up and self.dev.app is self.dev.apps["after"]:
+                r = {**r, "activeScreen": {**r["activeScreen"], "orientation": "portrait"}}
+            return r
+        with mock.patch.object(dr, "axe", turned):
+            rc, out, _ = self.verdict(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
+        self.assertEqual((rc, "화면 방향이 다름" in out), (3, True), out)
+
+    def test_posture_changed_from_outside_is_unknown(self):
+        self.dev.drift = "tap"
+        rc, out, _ = self.verdict(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
+        self.assertEqual((rc, "바뀌어 있음" in out), (3, True), out)
+
+    def test_posture_is_required_on_duo_and_refused_elsewhere(self):
+        run = self.ready(FakeApp(["x"]), FakeApp(["a"]), [claim()])
+        self.assertEqual([self.cli(k, run)[0] for k in ("scenario", "run", "try")], [2, 2, 2])
+        self.assertEqual(self.cli("open", run, "after")[0], 2)
+        self.assertEqual(self.cli("open", run, "after", "--posture=open")[0], 0)
+        self.assertEqual(self.dev.degrees, 180)
+        self.devices[0]["foldable"] = False
+        vf.write_json(run / "scenario.json", {"claims": [claim(postures=["open"])]})
+        self.assertEqual(self.cli("run", run)[0], 2)
+        self.assertEqual(self.cli("open", run, "after", "--posture=open")[0], 2)
+
+    def test_posture_errors(self):
+        for c in (claim(postures=[]), claim(postures=["half"]), claim(postures=["open", "open"]), claim(postures="open"), claim(steps=[{"fold": "open"}]),
+                  claim(postures=["open"], steps=[{"fold": "flat"}]), claim(postures=["open", "closed"], steps=[{"fold": "closed"}])):
+            with self.assertRaises(vf.DRError, msg=str(c)):
+                vf.check_scenario({"claims": [c]})
+        vf.check_scenario({"claims": [claim(postures=["open"], steps=[{"fold": "closed"}, {"fold": "open"}])]})
+
+    def test_app_size_follows_the_screen(self):
+        s = vf.Session(UDID, {}, self.root, {}, self.root / "s", set(), "open")
+        self.dev.degrees = 180
+        self.assertEqual(s.fit([dict(APP, frame=[0.0, 0.0, 669.0, 951.0])])[0]["frame"], [0.0, 0.0, 951.0, 669.0])
+        self.assertEqual(s.fit([dict(APP, frame=[0.0, 0.0, 475.0, 669.0])])[0]["frame"], [0.0, 0.0, 475.0, 669.0])
+
+    def test_plain_ensure_does_not_return_a_duo(self):
+        vf.root().mkdir(parents=True, exist_ok=True)
+        vf.write_json(vf.sims_file(), {"sims": {UDID: {"type": "iPhone Duo", "runtime": "27.2"}}})
+        self.assertEqual(self.cli("sim", "ensure", "--device=iPhone Duo")[1].strip(), UDID)
+        self.assertEqual(self.cli("sim", "ensure")[1].strip(), "NEW-SIM")
+
+    def test_look_without_a_picture_is_unknown(self):
+        with mock.patch.object(vf.Session, "shot", lambda self, name: ""):
+            rc, out, _ = self.verdict(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], expected=[{"look": "초록색인가"}], symptom=[{"exists": {"id": "x"}}])])
+        self.assertEqual((rc, "스크린샷이 없어" in out), (3, True), out)
+
+
 class Device(Base):
     def test_only_own_sim(self):
         run = Path(self.cli("rundir", "o/r")[1].strip())
@@ -529,6 +697,27 @@ class Device(Base):
         return [dict(APP, frame=[0.0, 0.0, 402.0, 874.0]), at("목록", 60, 30), at("탭", 800, 50, type="Button")] + [
             at(r, y + h * i, h) for i, r in enumerate(rows)] + list(extra)
 
+    def test_off_screen_is_not_seen(self):
+        app = dict(APP, frame=[0.0, 0.0, 400.0, 800.0])
+        def look(kind, *frames):
+            return vf.judge({kind: {"id": "x"}}, [[app, *[dict(el("x", id="x"), frame=f) for f in frames]]], True)[0]
+        self.assertEqual((look("exists", [0.0, 790.0, 80.0, 40.0]), look("absent", [0.0, 790.0, 80.0, 40.0])), (True, False))
+        self.assertEqual((look("exists", [500.0, 90.0, 80.0, 40.0]), look("absent", [500.0, 90.0, 80.0, 40.0])), (None, None))
+        self.assertEqual((look("exists"), look("absent")), (False, True))
+        away = [app, dict(el("x", id="x"), frame=[500.0, 90.0, 80.0, 40.0])]
+        self.assertIsNone(vf.judge({"count": {"id": "x"}, "equals": 1}, [away], True)[0])
+        self.assertIsNone(vf.judge({"value": {"id": "x"}, "equals": ""}, [away], True)[0])
+        s = self.session_like([away])
+        with self.assertRaises(vf.Blocked):
+            vf.Session.wait_for(s, {"id": "x"}, 0, shown=True)
+        self.assertTrue(vf.Session.wait_for(s, {"id": "x"}, 0))
+
+    @staticmethod
+    def session_like(pages):
+        s = mock.Mock()
+        s.read = lambda: pages[0]
+        return s
+
     def test_unfinished_bar(self):
         def bar(n, at, x=370.0, y=60.0, h=750.0):
             return dict(el(f"Vertical scroll bar, {n} pages", type="Slider", value=f"{at}%"), frame=[x, y, 30.0, h])
@@ -536,6 +725,20 @@ class Device(Base):
         self.assertIsNone(vf.unfinished_bar(moved))
         self.assertIsNone(vf.unfinished_bar([[bar(3, 0)], [bar(3, 50, y=20.0, h=790.0)], [bar(3, 100, y=20.0, h=790.0)]]))  # 제목이 접힘
         self.assertIsNone(vf.unfinished_bar([p + [bar(1, 0, 160.0)] for p in moved]))
+        # 펼친 직후 목록이 넓어지며 막대가 옮겨 간다. 막대에 닿은 줄이 같을 때만 같은 목록이다(옆 메뉴가 닫히고 본문이 나온 것일 수 있다)
+        def rows(name, right):
+            return [dict(el(f"{name}{i}"), frame=[200.0, 100.0 + 50 * i, right - 200, 40.0]) for i in range(8)]
+        self.assertIsNone(vf.unfinished_bar([[bar(3, 0, 834.0), *rows("a", 867)], [bar(3, 0, 918.0), *rows("a", 951)], [bar(3, 100, 918.0), *rows("b", 951)]], True))
+        for x in (834.0, 290.0, 913.0):
+            self.assertTrue(vf.unfinished_bar([[bar(3, 0, x), *rows("m", x + 33)], [bar(3, 0, 927.0), *rows("a", 951)], [bar(3, 100, 927.0), *rows("b", 951)]], True), x)
+        self.assertTrue(vf.unfinished_bar([[bar(3, 0, 918.0)], [bar(3, 0, 918.0)], [bar(3, 100, 834.0)]]))
+        # 줄 묶음의 번호 식별자만 같고 안의 글자가 다르면 다른 목록이다
+        def cells(name, right):
+            return [e for i in range(8) for e in (dict(el(id=f"row-{i}", type="Cell"), frame=[200.0, 100.0 + 50 * i, right - 200, 40.0]),
+                                                  dict(el(f"{name} {i}"), frame=[210.0, 105.0 + 50 * i, 60.0, 20.0]))]
+        for name, same in (("본문", True), ("메뉴", False)):
+            got = vf.unfinished_bar([[bar(3, 0, 834.0), *cells(name, 867)], [bar(3, 0, 918.0), *cells("본문", 951)], [bar(3, 100, 918.0)]], True)
+            self.assertEqual(got is None, same, name)
         self.assertTrue(vf.unfinished_bar([p + [bar(4, 0, 160.0)] for p in moved]))
         self.assertTrue(vf.unfinished_bar([[bar(3, a, h=380.0), bar(3, 0, y=450.0, h=360.0)] for a in (0, 50, 100)]))  # 위아래
         self.assertEqual(vf.scroll_bars([dict(bar(0, 0), frame=[0.0] * 4), el("Volume", type="Slider", value="30%")]), [])
@@ -587,7 +790,7 @@ class Device(Base):
     def test_stacked_lists_are_counted_once(self):
         def part(i, rows):
             page = [APP, *[el(r, id=r, y=y) for r, y in rows]]
-            return {"pages": [page], "top": 0, "box": [[0.0, 0.0, 400.0, 150.0], [0.0, 150.0, 400.0, 100.0]][i]}
+            return {"pages": [page], "top": 0, "inside": None, "box": [[0.0, 0.0, 400.0, 150.0], [0.0, 150.0, 400.0, 100.0]][i]}
         rows = [("a", 20.0), ("x", 60.0), ("b", 200.0)]
         self.assertEqual(vf.count_in({"id": "x"}, [part(0, rows), part(1, rows)]), 1)
         self.assertIsNone(vf.count_in({"id": "x"}, [part(0, rows), dict(part(1, rows), box=[0.0, 0.0, 400.0, 250.0])]))
@@ -603,13 +806,23 @@ class Device(Base):
             return dict(el("x", id="x"), frame=[left, y, w, h])
 
         def count(*els):
-            return vf.count_in({"id": "x"}, [{"pages": [[big, *els]], "top": 0, "box": b} for b in boxes])
+            return vf.count_in({"id": "x"}, [{"pages": [[big, *els]], "top": 0, "inside": None, "box": b} for b in boxes])
         self.assertEqual(count(x(0.0, 200.0)), 1)
         self.assertEqual(count(x(0.0, 200.0), x(198.0, 300.0, w=204.0)), 2)  # 목록보다 조금 넓은 줄
         self.assertEqual(count(x(0.0, 200.0), x(200.0, 400.0, h=320.0)), 2)  # 온전히 보이는 적이 없는 큰 카드
         self.assertIsNone(count(x(15.0, 200.0, w=370.0)))                    # 두 목록에 걸쳐 떠 있는 버튼
         self.assertEqual(count(x(0.0, 480.0)), 1)                            # 가장자리에 잘린 줄
         self.assertIsNone(count(x(0.0, 200.0), x(0.0, 40.0, w=400.0)))       # 목록 밖의 머리말
+
+    def test_count_follows_a_growing_list(self):
+        """제목이 접혀 목록이 위로 넓어진다. 처음 자리로만 보면 위쪽 줄이 목록 밖이 된다."""
+        def page(top, y):
+            return [APP, dict(el("", id="L"), frame=[0.0, top, 200.0, 250.0 - top]), dict(el("", id="R"), frame=[200.0, 0.0, 200.0, 250.0]),
+                    *[dict(el(n, id=n), frame=[0.0, y + 30 * i, 200.0, 20.0]) for i, n in enumerate("abxcd")]]
+        pages = [page(100.0, 110.0), page(20.0, 30.0)]
+        parts = [{"pages": pages, "top": 0, "inside": "L", "box": [0.0, 100.0, 200.0, 150.0]},
+                 {"pages": pages[-1:], "top": 0, "inside": "R", "box": [200.0, 0.0, 200.0, 250.0]}]
+        self.assertEqual(vf.count_in({"id": "a"}, parts), 1)
 
     def test_short_list_needs_room_below(self):
         ten, S = [f"r{i}" for i in range(20)], self.screen
@@ -641,6 +854,7 @@ class Device(Base):
         small = dict(el(id="list", type="ScrollArea"), frame=[0.0, 100.0, 400.0, 200.0])
         self.assertEqual(vf.Session.stride("down", "list", [APP, small]), 0.4)
         self.assertEqual(vf.Session.stride("down", None, [APP, small]), 0.5)
+        self.assertEqual([vf.Session.stride("down", x, [APP, small], True) for x in ("list", None)], [0.32000000000000006, 0.3])
 
 
 class Code(Base):

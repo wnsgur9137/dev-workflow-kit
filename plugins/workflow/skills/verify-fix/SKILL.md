@@ -19,7 +19,7 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion
 0 준비 → 1 항목 정하기(확인) → 2 빌드(수정 전·후) → 3 시나리오 → 4 실행 → 5 보고
 ```
 
-- **대상:** 이 Mac에 있는 저장소의 iOS 앱, 시뮬레이터 한 대, 내 브랜치나 커밋 안 한 변경.
+- **대상:** 이 Mac에 있는 저장소의 iOS 앱, 시뮬레이터 한 대(iPhone Duo는 자세별로), 내 브랜치나 커밋 안 한 변경.
 - **맡지 않는 것:** 화면 품질(`/design-review`), 코드 결함(`/pr-review`), macOS 앱, 여러 기기, 남의 PR. 자동 테스트를 대신하지 않는다.
 
 한국어로 응답한다. 단계마다 결과를 한 줄로 보고하며 진행한다.
@@ -33,7 +33,7 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion
 - `<이슈 번호>` 또는 `"확인할 내용"`: 무엇을 고쳤는지. 없으면 현재 브랜치의 이름·커밋·연결된 이슈에서 찾고, 못 찾으면 묻는다
 - `--base=<커밋>`: 수정 전 코드. 없으면 기본 브랜치와 갈라진 지점
 - `--scheme=<scheme>`: 빌드할 scheme
-- `--device=<기종>`: 전용 시뮬레이터의 기종(예: `"iPhone 18"`). 없으면 있던 전용 기기, 처음이면 최신 iPhone Pro
+- `--device=<기종>`: 전용 시뮬레이터의 기종(예: `"iPhone 18"`). 없으면 있던 전용 기기, 처음이면 최신 iPhone Pro. 접고 펴는 것과 관계있는 수정이면 `"iPhone Duo"`를 쓴다 — 주지 않았으면 1단계 확인 때 이 기종으로 할지 함께 묻는다. Duo는 이 옵션 없이는 고르지 않는다
 - `--new`: 새 기능 — 수정 전 앱을 만들지 않고 수정 후만 본다
 - `--from=<실행 폴더>`: 그 실행의 시나리오와 수정 전 앱을 다시 쓴다
 - `-h`, `--help`: 도움말 출력 후 종료
@@ -58,7 +58,7 @@ Example: /workflow:verify-fix 12
 -- Options --
   --base=<커밋>        수정 전 코드 (기본: 기본 브랜치와 갈라진 지점)
   --scheme=<scheme>    빌드 scheme
-  --device=<기종>      전용 시뮬레이터의 기종
+  --device=<기종>      전용 시뮬레이터의 기종 (접고 펴는 버그면 "iPhone Duo")
   --new                새 기능: 수정 후만 확인
   --from=<실행 폴더>    저장한 시나리오로 다시 확인
   -h, --help           이 도움말
@@ -126,7 +126,7 @@ Example: /workflow:verify-fix 12
 ## 3단계: 시나리오
 
 1. `V sim ensure [--device=<기종>]` → `<UDID>`. `V begin <RUN> <UDID>`(기기를 잡고 켠다). 종료 코드 6이면 다른 실행이 쓰는 중이니 알리고 멈춘다.
-2. **수정 후 앱을 살펴본다:** `V open <RUN> after`로 새로 깔고 띄운 뒤 `S ui list <RUN> <UDID> [--all]`로 요소의 종류·이름·식별자를 보고, `S ui tap`·`S ui scroll`로 확인할 화면까지 가 본다.
+2. **수정 후 앱을 살펴본다:** `V open <RUN> after`(Duo면 `--posture=closed`나 `--posture=open`을 붙인다)로 새로 깔고 띄운 뒤 `S ui list <RUN> <UDID> [--all]`로 요소의 종류·이름·식별자를 보고, `S ui tap`·`S ui scroll`로 확인할 화면까지 가 본다.
 3. `<RUN>/scenario.json`을 쓴다(형식은 아래). `V scenario <RUN>`으로 형식을 검사한다.
 4. **한 번씩 돌려 본다:** `V try <RUN>`(수정 후), 수정 전 앱이 있으면 `V try <RUN> --side=before`도 돌려 항목마다 확인할 화면까지 가는지 본다. 길이 막히거나 "밀어도 화면이 움직이지 않음"이 나오면 시나리오를 고친다.
 
@@ -166,6 +166,7 @@ Example: /workflow:verify-fix 12
 | `{"openurl": "myapp://…"}` | 딥 링크 |
 | `{"relaunch": true}` | 홈으로 보낸 뒤 껐다 켠다(데이터는 남는다) |
 | `{"wait": <요소>}` | 보일 때까지(10초) |
+| `{"fold": "closed"}` · `{"fold": "open"}` | iPhone Duo만. 앱을 켠 채 접거나 편다 |
 
 | 확인 | 뜻 |
 |---|---|
@@ -180,7 +181,34 @@ Example: /workflow:verify-fix 12
 - **양쪽 앱에 다 있는 이름·식별자만 쓴다.** 이번에 새로 붙인 식별자로 찾으면 수정 전에서는 길이 막힌다.
 - **스크롤이 없는 화면이나 아래로 밀면 닫히는 시트**에는 `"scan": false`를 **꼭** 적는다(지금 화면만 본다). 적지 않았는데 밀어도 움직이지 않고 한 화면에 다 보이는 목록이라는 증거도 없으면, "없음"을 확인 못 함으로 둔다. 짧은 목록도 `scroll_inside`를 적으면 다 보이는지 확인된다(스크롤 막대를 숨긴 목록은 빼고 — 그때는 `scan: false`). 화면의 일부만 스크롤되면 `"scroll_inside": "<식별자>"`.
 - **한 화면에 목록이 둘이면** `"scroll_inside": ["<왼쪽 식별자>", "<오른쪽 식별자>"]`로 모두 적는다. 하나씩 끝까지 훑는다. 끝까지 보지 않은 목록이 화면에 남아 있으면 "없음"과 개수는 확인 못 함이 된다(스크롤 막대의 위치로 안다). **스크롤 막대를 숨긴 목록은 알아채지 못할 수 있으니 꼭 모두 적는다.** 가로로 넘기는 목록의 화면 밖은 보지 않으므로 그 안의 "없음"은 재지 않는다.
+- **iPhone Duo면** 항목마다 `"postures"`에 시작할 자세를 **꼭** 적는다. `closed`(닫힘, 바깥 화면)와 `open`(펼침, 안쪽 화면 가로) 중에서 고르며, 자세마다 따로 돌고 판정도 따로 낸다. 다른 기기에서는 쓰지 않는다. 형식은 아래 "iPhone Duo".
 - 정해진 시간만큼 기다리는 조작은 없다. `wait`나 `expect`를 쓴다.
+
+### iPhone Duo
+
+자세끼리 비교하지 않는다. **같은 자세에서** 수정 전과 후를 비교한다. 확인할 자세만 적는다(자세 하나마다 앱을 네 번 돌린다).
+
+```json
+{"claims": [
+  {"id": "C1", "text": "펼쳐도 저장 버튼이 보인다", "postures": ["open"],
+   "steps": [{"wait": "memo"}], "on_screen": {"id": "memo"}, "scan": false,
+   "symptom": [{"absent": {"id": "save"}}], "expected": [{"exists": {"id": "save"}}]},
+  {"id": "C2", "text": "닫힌 화면에서도 저장 버튼이 보인다", "kind": "around", "postures": ["closed"],
+   "steps": [{"wait": "memo"}], "on_screen": {"id": "memo"}, "scan": false,
+   "expected": [{"exists": {"id": "save"}}]},
+  {"id": "C3", "text": "글을 쓰다 접어도 남는다", "postures": ["open"],
+   "steps": [{"type": {"text": "draft", "into": "memo"}}, {"fold": "closed"}], "on_screen": {"id": "memo"}, "scan": false,
+   "symptom": [{"value": {"id": "memo"}, "equals": "빈 메모"}], "expected": [{"value": {"id": "memo"}, "equals": "draft"}]}
+]}
+```
+
+- **원래 괜찮던 자세는 `"kind": "around"` 항목으로 나눈다**(C2). 고친 자세와 한 항목에 적으면 "재현 안 됨" ⚠️가 된다.
+- **버튼이 남아 있는지는 누르지 말고 `exists`로 묻는다.** 조작이 누를 것을 찾지 못하면 ❌가 아니라 "화면까지 못 감" ⚠️가 된다.
+- 버튼이 사라지지 않고 **화면 밖으로 밀리거나 잘린** 버그는 `look`으로 묻는다. 요소 목록에는 남아 있어 `exists`·`absent`로는 ⚠️가 된다.
+- **접기와 펴기는 따로 본다.** 한쪽만 고쳐졌을 수 있다. `fold`로 이미 그 자세인 곳에 가면 오류다.
+- 자세마다 누를 것이 다르면(탭 막대와 옆 메뉴) 항목을 나눈다. 펼치면 목록이 둘로 나뉘는 화면이 많으니 `scroll_inside`를 확인한다.
+- 빈 입력칸의 값은 안내 글자(placeholder)로 나온다.
+- 반쯤 접은 자세와 안쪽 화면 세로는 맡지 않는다.
 
 ## 4단계: 실행
 
@@ -214,6 +242,8 @@ Example: /workflow:verify-fix 12
 - 결과    : <✅ 모두 확인됨 | ⚠️ 확인하지 못한 것이 있음 | ❌ 고쳐지지 않았거나 깨진 것이 있음>
 
 | 항목 | 확인한 내용 | 수정 전 | 수정 후 | 판정 |
+
+(iPhone Duo면 `자세` 열이 하나 더 있다)
 
 - 확인 못 한 것: <사유 · 실기기가 필요한 것 | 없음>
 - 테스트 제안 : <있으면>

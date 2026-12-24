@@ -111,7 +111,7 @@ security는 처음 한 번 도구 이미지·규칙을 받아야 합니다(`upda
 | `orchestrate <설계서\|--parent=N>` | 여러 이슈를 병렬로: 이슈·의존·묶음 계획 → worktree마다 `pipeline` 무인 일꾼 → 묶음마다 확인 후 차례로 병합 | [orchestrate](docs/workflow/orchestrate.md) |
 | `auto-review [init\|status]` | 지정 저장소 PR을 이 기기에서 자동 리뷰: launchd가 몇 분마다 확인해 새 PR은 처음 한 번, PR 코멘트 `/auto-review`로 추가 리뷰 (`pr-review --unattended`) | [auto-review](docs/workflow/auto-review.md) |
 | `design-review` | 이 Mac의 iOS 시뮬레이터 여러 대(접이식 기기는 자세별)나 macOS 앱 창(창 크기별)에서 라이트·다크·큰 글자로 화면을 찍고, 관점 셋(디자인·접근성·코드)으로 동시에 진단해 보고·결정·이슈까지 | [design-review](docs/workflow/design-review.md) |
-| `verify-fix [이슈\|"내용"]` | 수정사항 하나가 고친 대로 동작하는지 확인: 수정 전·후 iOS 앱에 같은 조작을 돌려 고쳐짐·안 고쳐짐·새로 깨짐·확인 못 함으로 판정 | [verify-fix](docs/workflow/verify-fix.md) |
+| `verify-fix [이슈\|"내용"]` | 수정사항 하나가 고친 대로 동작하는지 확인: 수정 전·후 iOS 앱(iPhone Duo는 자세별)에 같은 조작을 돌려 고쳐짐·안 고쳐짐·새로 깨짐·확인 못 함으로 판정 | [verify-fix](docs/workflow/verify-fix.md) |
 | `analyze-prd <PDF>` | PDF 기획서를 읽어 개발 설계서 초안(기능 분해·태스크·확인할 질문) 작성 | [analyze-prd](docs/workflow/analyze-prd.md) |
 | `status` | 이전 작업 파악: 메모리의 결정·남은 일과 git·GitHub 실제 상태를 맞대어 어긋남과 다음 할 일을 정리 (조회만) | [status](docs/workflow/status.md) |
 

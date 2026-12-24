@@ -13,7 +13,8 @@
                                                     수정 전 코드를 worktree로 꺼내고 지금 코드를 기록
   verify_fix.py app <실행 폴더> <before|after> <앱.app>
   verify_fix.py from <새 실행 폴더> <옛 실행 폴더>   시나리오와 수정 전 앱을 옮긴다
-  verify_fix.py open <실행 폴더> <before|after>      앱을 새로 깔고 띄운다(시나리오를 쓰기 전 살펴보기)
+  verify_fix.py open <실행 폴더> <before|after> [--posture=closed|open]
+                                                    앱을 새로 깔고 띄운다(시나리오를 쓰기 전 살펴보기)
   verify_fix.py scenario <실행 폴더>                 시나리오 형식 검사
   verify_fix.py try <실행 폴더> [--claim=<ID>] [--side=before|after]
                                                     한 번만 돌려 본다. 판정에 쓰지 않는다
@@ -56,6 +57,7 @@ CRASH_WATCH = 4  # 꺼짐을 확인하는 항목에서 조작 뒤 지켜보는 �
 READY_WAIT = 180  # 켠 뒤 화면이 읽힐 때까지 기다리는 시간(초)
 FROZEN_WAIT = 8  # 빈 화면이 이만큼 이어지면 앱이 멈춘 것으로 본다(초)
 MAX_PAGES = 30
+POSTURES = {"closed": ("닫힘", "primary", 0), "open": ("펼침", "primary-1", 180)}  # iPhone Duo의 자세: 이름, 켜지는 화면, 경첩 각도
 OK, WARN, FAIL = "ok", "warn", "fail"
 MARK = {OK: "✅", WARN: "⚠️", FAIL: "❌"}
 
@@ -65,7 +67,11 @@ class Blocked(Exception):
 
 
 class Unreadable(Blocked):
-    """화면 자체를 읽지 못함. 앱이 아니라 시뮬레이터 문제다."""
+    """화면 자체를 읽지 못함. 앱이 아니라 시뮬레이터 문제다. app_ok면 앱의 화면은 읽혔으므로 앱이 멈춘 것인지 따지지 않는다."""
+
+    def __init__(self, msg: str, app_ok: bool = False):
+        super().__init__(msg)
+        self.app_ok = app_ok
 
 
 class Crashed(Exception):
@@ -154,7 +160,7 @@ def sim_ensure(want: str | None) -> tuple[str, bool]:
     sims = own_sims()
     alive = {d["udid"]: d for d in dr.list_devices()}
     for udid, rec in sims.items():
-        if udid in alive and (not want or rec["type"] == want):
+        if udid in alive and (rec["type"] == want if want else not alive[udid].get("foldable")):  # 접이식은 기종을 정했을 때만 쓴다
             return udid, False
     runtimes = json.loads(dr.simctl("list", "runtimes", "available", "-j").stdout)["runtimes"]
     ios = [r for r in runtimes if r.get("platform", "iOS") == "iOS" and ".iOS-" in r["identifier"]]
@@ -200,7 +206,7 @@ def begin(run: Path, udid: str) -> None:
             dr.simctl("shutdown", udid, check=False)
         dr.simctl("boot", udid, check=False)
         dr.simctl("bootstatus", udid, "-b", timeout=600)
-        if screen_ready(udid):
+        if screen_ready(udid) and (not is_duo(udid) or hinge_ready(udid)):
             return
     raise DRError("켰지만 화면을 읽지 못합니다 — Mac이 바쁘면 잠시 뒤 다시 하거나, `finish` 뒤 `sim delete`로 새로 만드세요")
 
@@ -218,6 +224,23 @@ def screen_ready(udid: str) -> bool:
             sleep(3)
 
 
+def hinge_ready(udid: str) -> bool:
+    """Duo는 막 켠 뒤 화면 정보를 읽을 수 없을 때 경첩을 움직이면, 펴도 안쪽 화면이 켜지지 않는 채로 남는다(2026-12-24 실측).
+    읽힐 때까지 기다린 뒤 한 번 폈다 닫아 본다. 멈춰 있어도 완전히 닫았다 펴면 풀린다."""
+    end = clock() + 60
+    while dr._axe_active(udid) is None and clock() < end:
+        sleep(1)
+    for _ in range(3):
+        try:
+            for degrees, display in ((180, "primary-1"), (0, "primary")):
+                dr._axe_hinge(udid, degrees, display)
+            return True
+        except DRError:
+            with contextlib.suppress(DRError):
+                dr.axe(udid, "hinge", "set", "0")
+    return False
+
+
 def run_udid(run: Path) -> str:
     rec = read_json(run / "sim.json")
     if not rec:
@@ -225,6 +248,10 @@ def run_udid(run: Path) -> str:
     require_own(rec["udid"])
     dr._own_device(run, rec["udid"])
     return rec["udid"]
+
+
+def is_duo(udid: str) -> bool:
+    return any(d["udid"] == udid and d.get("foldable") for d in dr.list_devices())
 
 
 # ---------------------------------------------------------------- 코드·앱
@@ -352,7 +379,7 @@ def carry_over(new: Path, old: Path) -> list[str]:
 # ---------------------------------------------------------------- 시나리오 형식
 
 TARGET_KEYS = {"id", "label", "label_contains", "type"}
-STEP_KINDS = {"tap", "type", "scroll", "openurl", "relaunch", "wait"}
+STEP_KINDS = {"fold", "tap", "type", "scroll", "openurl", "relaunch", "wait"}
 CHECK_KINDS = {"exists", "absent", "value", "count", "enabled", "alive", "look"}
 
 
@@ -408,6 +435,9 @@ def check_step(s, where: str) -> None:
     elif kind == "relaunch":
         if v is not True:
             raise bad(where, "relaunch는 true입니다")
+    elif kind == "fold":
+        if not isinstance(v, str) or v not in POSTURES:
+            raise bad(where, f"fold는 {', '.join(POSTURES)} 중 하나입니다")
     elif kind == "wait":
         check_target(v, f"{where}.wait")
 
@@ -463,7 +493,7 @@ def check_scenario(sc) -> dict:
     seen = set()
     for i, c in enumerate(claims):
         w = f"claims[{i}]"
-        _keys(c, {"id", "text", "kind", "steps", "on_screen", "symptom", "expected", "scan", "scroll_inside", "crash_at"}, w)
+        _keys(c, {"id", "text", "kind", "steps", "on_screen", "symptom", "expected", "scan", "scroll_inside", "crash_at", "postures"}, w)
         cid = c.get("id")
         if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,20}", cid):
             raise bad(w, "id는 영문·숫자 20자 이하입니다")
@@ -505,11 +535,49 @@ def check_scenario(sc) -> dict:
             raise bad(w, 'crash_at은 "launch"나 steps의 번호(1부터)입니다')
         if "scan" in c and not isinstance(c["scan"], bool):
             raise bad(w, "scan은 true나 false입니다")
+        check_postures(c, w)
         if "scroll_inside" in c:
             names = areas(c)
             if not names or not all(isinstance(x, str) and x for x in names) or len(set(names)) != len(names):
                 raise bad(w, "scroll_inside는 목록의 식별자나 서로 다른 식별자들의 목록입니다")
     return sc
+
+
+def check_postures(c: dict, w: str) -> None:
+    folds = [s["fold"] for s in c["steps"] if "fold" in s]
+    if "postures" not in c:
+        if folds:
+            raise bad(w, "fold를 쓰려면 postures에 시작할 자세를 적습니다")
+        return
+    v = c["postures"]
+    if not isinstance(v, list) or not v or any(not isinstance(x, str) or x not in POSTURES for x in v) or len(set(v)) != len(v):
+        raise bad(w, f"postures는 시작할 자세의 목록입니다({', '.join(POSTURES)})")
+    for start in v:
+        for now, to in zip([start, *folds], folds):
+            if now == to:
+                raise bad(w, f"{POSTURES[start][0]}에서 시작하면 이미 {POSTURES[to][0]}인데 또 fold합니다 — 자세마다 항목을 나누세요")
+
+
+def check_device(sc: dict, duo: bool) -> None:
+    """자세는 Duo에서만, Duo에서는 꼭 적는다. 기본 자세를 두면 보지 않은 자세도 본 것으로 읽힌다."""
+    for c in sc["claims"]:
+        if duo and "postures" not in c:
+            raise bad(c["id"], '이 기기는 iPhone Duo입니다 — 시작할 자세를 적으세요: "postures": ["closed", "open"]')
+        if not duo and "postures" in c:
+            raise bad(c["id"], 'postures는 iPhone Duo에서만 씁니다 — `sim ensure --device="iPhone Duo"`로 받은 기기로 돌리세요')
+
+
+def cases(c: dict) -> list[dict]:
+    """시작 자세마다 하나씩 나눈 항목. Duo가 아니면 그대로 하나다."""
+    return [{**c, "posture": p} for p in c["postures"]] if "postures" in c else [c]
+
+
+def name_of(c: dict) -> str:
+    return f"{c['id']}@{c['posture']}" if "posture" in c else c["id"]
+
+
+def posture_ko(c: dict) -> str:
+    return " → ".join(POSTURES[p][0] for p in [c["posture"], *(s["fold"] for s in c["steps"] if "fold" in s)]) if "posture" in c else "-"
 
 
 def load_scenario(run: Path) -> dict:
@@ -677,10 +745,29 @@ def bars_in(page: list[dict], box: list[float] | None) -> list[dict]:
         not box or box[0] <= b["frame"][0] + b["frame"][2] / 2 <= box[0] + box[2] and overlap(box, b["frame"]) >= 0.5)]
 
 
-def unfinished_bar(pages: list[list[dict]]) -> dict | None:
+def bar_rows(page: list[dict], bar: dict) -> set[tuple]:
+    """오른쪽 끝이 이 막대에 닿는 줄들의 내용(줄 안의 글자). 식별자는 `row-0`처럼 다른 목록과 같을 수 있어 쓰지 않는다."""
+    bx, by, _, bh = bar["frame"]
+    out = set()
+    for e in page:
+        x, y, w, h = e["frame"]
+        if e["type"] not in ("Slider", "Application") and h < bh / 2 and -40 <= bx - x - w <= 40 and by <= y + h / 2 <= by + bh:
+            out.add(tuple(sorted({t for o in page if o["type"] not in ("Slider", "Application") and x - 1 <= o["frame"][0] + o["frame"][2] / 2 <= x + w + 1
+                                  and y - 1 <= o["frame"][1] + o["frame"][3] / 2 <= y + h + 1 for t in (o["label"], o["value"]) if t})))
+    return out - {()}
+
+
+def on_view(e: dict, els: list[dict]) -> bool:
+    """조금이라도 화면 안에 있는지. 화면 밖 요소가 목록에 나오는 화면(VStack 등)이 있다."""
+    app = next((a["frame"] for a in els if a["type"] == "Application" and a["frame"][2]), None)
+    x, y, w, h = e["frame"]
+    return not app or (min(x + w, app[2]) - max(x, 0) > 1 and min(y + h, app[3]) - max(y, 0) > 1)
+
+
+def unfinished_bar(pages: list[list[dict]], fold: bool = False) -> dict | None:
     """처음부터 끝까지 본 적이 없는 세로 목록의 막대. 제목이 접히면 막대의 위쪽만 바뀌므로 자리가 겹치면 같은 막대로 본다."""
     seen: list[dict] = []
-    for page in pages:
+    for n, page in enumerate(pages):
         now = bars_in(page, None)
         pairs = sorted((sum(abs(p - q) for p, q in zip(o["frame"], b["frame"])), i, j) for i, o in enumerate(seen) for j, b in enumerate(now)
                        if abs(o["frame"][0] - b["frame"][0]) <= 6 and max(overlap(o["frame"], b["frame"]), overlap(b["frame"], o["frame"])) >= 0.5)
@@ -688,6 +775,13 @@ def unfinished_bar(pages: list[list[dict]]) -> dict | None:
         for _, i, j in pairs:  # 안에 든 목록의 막대를 바깥 것과 합치지 않게 가까운 것끼리 하나씩만 짝짓는다
             if j not in match and i not in match.values():
                 match[j] = i
+        if fold and n == 1:  # 펼친 직후의 Duo는 목록이 옆으로 넓어지며 막대도 옮겨 간다. 막대에 닿은 줄의 내용이 그대로일 때만 같은 목록이다
+            for i, o in enumerate(seen):
+                for j, b in enumerate(now):
+                    if i not in match.values() and j not in match and o["pages"] == b["pages"] and all(abs(o["frame"][k] - b["frame"][k]) <= 6 for k in (1, 3)):
+                        was, rows = bar_rows(pages[0], o), bar_rows(page, b)
+                        if len(was & rows) >= 3 and len(was & rows) >= 0.8 * max(len(was), len(rows)):
+                            match[j] = i
         for j, b in enumerate(now):
             if j not in match:
                 seen.append({"low": 100, "high": 0})
@@ -761,22 +855,24 @@ def count_in(t, parts: list[dict]) -> int | None:
     if None in boxes:
         return None
 
-    def at(e):
-        """이 요소가 걸친 목록의 번호들. 가장자리에 잘린 줄도 넣는다 — 조용히 빼면 실제보다 적게 센다."""
+    def at(e, els):
+        """이 요소가 걸친 목록의 번호들. 가장자리에 잘린 줄도 넣는다 — 조용히 빼면 실제보다 적게 센다.
+        제목이 접히면 목록이 위로 넓어지므로 그 화면에서의 자리로 본다."""
         x, y, w, h = e["frame"]
-        return {i for i, b in enumerate(boxes) if b[0] <= x + w / 2 <= b[0] + b[2] and min(y + h, b[1] + b[3]) - max(y, b[1]) > 1}
+        now = [next((o["frame"] for o in els if p["inside"] and o["id"] == p["inside"]), p["box"]) for p in parts]
+        return {i for i, b in enumerate(now) if b[0] <= x + w / 2 <= b[0] + b[2] and min(y + h, b[1] + b[3]) - max(y, b[1]) > 1}
 
     where: dict[tuple, set] = {}
     for p in parts:
         for els in p["pages"]:
             for e in find(els, t):
-                if len(at(e)) != 1:  # 목록 밖에 있거나 두 목록에 걸쳐 있다
+                if len(at(e, els)) != 1:  # 목록 밖에 있거나 두 목록에 걸쳐 있다
                     return None
-                where.setdefault(_key(e), set()).update(at(e))
+                where.setdefault(_key(e), set()).update(at(e, els))
     for k in where.values():  # 목록 자리가 겹치거나 위아래로 나뉘면, 한쪽에서 밀려난 줄인지 다른 쪽 줄인지 알 수 없다
         if any(boxes[i][0] < boxes[j][0] + boxes[j][2] and boxes[j][0] < boxes[i][0] + boxes[i][2] for i in k for j in k if i < j):
             return None
-    got = [count_rows(t, [[e for e in els if e["type"] == "Application" or i in at(e)] for els in p["pages"][p["top"]:]]) for i, p in enumerate(parts)]
+    got = [count_rows(t, [[e for e in els if e["type"] == "Application" or i in at(e, els)] for els in p["pages"][p["top"]:]]) for i, p in enumerate(parts)]
     return None if None in got else sum(got)
 
 
@@ -789,6 +885,10 @@ def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: 
     t = check[kind]
     gone = "끝까지 내려도 없음" if len(pages) > 1 else "이 화면에 없음"
     found = [e for p in pages for e in find(p, t)]
+    shown = [on_view(e, p) for p in pages for e in find(p, t)]
+    if found and (not any(shown) if kind != "count" else len(pages) == 1 and not all(shown)):
+        return None, "요소가 화면 밖에 있음 — " + {"count": "scan: false를 빼거나 목록을 scroll_inside에 적으세요", "value": "먼저 scroll로 보이게 하세요",
+                                          "enabled": "먼저 scroll로 보이게 하세요"}.get(kind, "보이는지가 문제면 look으로 물으세요")
     if kind == "exists":
         if found:
             return True, "보임"
@@ -818,7 +918,8 @@ def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: 
 class Session:
     """앱 하나를 새로 깔고 시나리오 항목 하나를 도는 동안의 상태."""
 
-    def __init__(self, udid: str, app: dict, app_path: Path, launch: dict, folder: Path, bundles: set[str]):
+    def __init__(self, udid: str, app: dict, app_path: Path, launch: dict, folder: Path, bundles: set[str], posture: str | None = None):
+        self.posture = posture  # 지금 있어야 할 자세. Duo가 아니면 None
         self.udid, self.app, self.app_path, self.launch, self.folder, self.bundles = udid, app, app_path, launch, folder, bundles
         self.pid = 0
         self.notes: list[str] = []
@@ -834,6 +935,70 @@ class Session:
         dr.simctl("keychain", self.udid, "reset")
         dr.simctl("privacy", self.udid, "reset", "all", check=False)
         dr.simctl("install", self.udid, str(self.app_path), timeout=300)
+
+    def pose(self, run: Path) -> None:
+        """앱을 켜기 전에 시작 자세로 맞춘다. 홈 화면에서 해야 앱이 방향을 고정했어도 돌릴 수 있다."""
+        if not self.posture:
+            return
+        (run / "shots").mkdir(exist_ok=True)  # design_review가 방향을 보려고 찍는 자리
+        with contextlib.suppress(DRError, KeyError, TypeError):  # 읽지 못하면 아래에서 맞춘다
+            now = dr.axe(self.udid, "displays")
+            if self.in_posture(now) and self.upright(now):
+                return
+        try:
+            dr._duo_set_axe(run, self.udid, self.posture)
+        except DRError:  # 화면 전환이 멈췄으면 완전히 닫았다 다시 한다. 앱을 켜기 전이라 결과에 끼어들지 않는다
+            try:
+                dr._axe_hinge(self.udid, 0, "primary")
+                dr._duo_set_axe(run, self.udid, self.posture)
+            except DRError as e:
+                raise Blocked(f"{POSTURES[self.posture][0]} 자세로 맞추지 못함: {e}") from e
+
+    def in_posture(self, now: dict) -> bool:
+        _, display, degrees = POSTURES[self.posture]
+        return dr.AXE_DISPLAYS.get(now["activeScreen"]["role"]) == display and abs(now["hinge"]["degrees"] - degrees) <= 2
+
+    def upright(self, now: dict) -> bool:
+        """맡은 방향인지. 닫힘은 세로, 펼침은 가로만 확인한다."""
+        return now["activeScreen"]["orientation"] == ("portrait" if self.posture == "closed" else "landscape")
+
+    def fold(self, to: str) -> None:
+        """앱을 켠 채 경첩만 움직인다. duo_set은 늘 먼저 펴고 방향까지 돌려, 확인하려는 것과 다른 변화가 끼어든다.
+        화면이 바뀌는 도중에 읽으면 오래 멈춘 뒤 실패하므로(2026-12-24 실측) 켜진 화면부터 확인한다."""
+        _, display, degrees = POSTURES[to]
+        self.posture = to
+        try:
+            dr._axe_hinge(self.udid, degrees, display)
+        except DRError as e:
+            if not self.alive():
+                raise Crashed() from e
+            try:
+                ok = not is_frozen(dr.ui_elements(self.udid))
+            except DRError:
+                ok = False
+            raise Unreadable(f"{POSTURES[to][0]} 자세로 바꾸지 못함: {e}", app_ok=ok) from e
+        self.watch(1)
+        self.settle()
+
+    def fit(self, els: list[dict]) -> list[dict] | None:
+        """Duo에서 읽은 화면이 있어야 할 자세의 것인지 보고, 앱 크기를 바로잡는다. AXe는 펼친 가로 화면에서도 앱 크기를 세로로 준다.
+        방향이 다르면 None. 접거나 편 직후에는 방향이 늦게 따라오므로 처음부터 다시 읽는다."""
+        for last in (False, True):
+            try:
+                now = dr.axe(self.udid, "displays")
+                size = [float(now["activeScreen"][k]) for k in ("width", "height")]
+                good, upright = self.in_posture(now), self.upright(now)
+            except (DRError, KeyError, TypeError) as e:
+                if last:
+                    raise Unreadable(f"자세를 읽지 못함: {e}", app_ok=True) from e
+                continue
+            if not good:
+                raise Blocked(f"{POSTURES[self.posture][0]} 자세여야 하는데 바뀌어 있음")
+            if not upright:
+                return None
+            break
+        return [{**e, "frame": [*e["frame"][:2], *size]} if e["type"] == "Application" and [round(x) for x in e["frame"][:1:-1]] == [round(x) for x in size] else e
+                for e in els]
 
     def start(self) -> None:
         env = [f"SIMCTL_CHILD_{k}={v}" for k, v in self.launch.get("env", {}).items()]
@@ -862,7 +1027,7 @@ class Session:
 
     def read(self) -> list[dict]:
         """앱이 살아 있고 멈추지 않았을 때의 요소 목록. 꺼지면 홈 화면이, 멈추면 빈 화면이 정상 응답으로 오므로 먼저 거른다."""
-        start = clock()
+        start, turning = clock(), 0.0
         while True:
             if not self.alive():
                 raise Crashed()
@@ -871,11 +1036,19 @@ class Session:
             except DRError as e:
                 if not self.alive():
                     raise Crashed() from e
-                raise Unreadable(f"화면을 읽지 못함: {e}") from e
+                raise Unreadable(f"화면을 읽지 못함: {e}", app_ok=bool(turning)) from e  # 방금 앱 화면을 읽었으면 앱이 멈춘 것이 아니다
             if not self.alive():
                 raise Crashed()
             if not is_frozen(els):
-                return els
+                els = self.fit(els) if self.posture else els
+                if els is not None:
+                    return els
+                turning = turning or clock()
+                if clock() - turning >= 4:
+                    raise Blocked("화면 방향이 다름 — 닫힘은 세로, 펼침은 가로만 확인함")
+                sleep(0.5)
+                start = clock()
+                continue
             if clock() - start >= FROZEN_WAIT:
                 raise Frozen()
             sleep(0.5)
@@ -887,8 +1060,9 @@ class Session:
             dr.simctl("terminate", self.udid, self.app["bundle"], check=False)
             sleep(1)
             start = clock()
-            return bool(dr.ui_elements(self.udid)) and clock() - start < 10
-        except DRError:
+            back = bool(dr.ui_elements(self.udid)) and clock() - start < 10
+            return back and (not self.posture or self.in_posture(dr.axe(self.udid, "displays")))
+        except (DRError, KeyError, TypeError):
             return False
 
     def settle(self, hold: float = 0.8, limit: float = 8) -> list[dict]:
@@ -904,11 +1078,11 @@ class Session:
             if now - since >= hold or now - start >= limit:
                 return last
 
-    def wait_for(self, t, sec: float = WAIT) -> list[dict]:
+    def wait_for(self, t, sec: float = WAIT, shown: bool = False) -> list[dict]:
         end = clock() + sec
         while True:
             els = self.read()
-            if find(els, t):
+            if any(not shown or on_view(e, els) for e in find(els, t)):
                 return els
             if clock() >= end:
                 raise Blocked(f"{show(t)}이(가) 보이지 않음")
@@ -916,8 +1090,10 @@ class Session:
 
     def shot(self, name: str) -> str:
         out = self.folder / f"{name}.png"
-        dr.simctl("io", self.udid, "screenshot", str(out), timeout=30, check=False)
+        display = [f"--display={POSTURES[self.posture][1]}"] if self.posture else []  # 화면이 둘이면 정하지 않은 촬영은 실패한다
+        dr.simctl("io", self.udid, "screenshot", *display, str(out), timeout=30, check=False)
         if not out.exists():
+            self.notes.append(f"스크린샷을 찍지 못함({name})")
             return ""
         self.shots.append(name)
         return str(out)
@@ -1024,15 +1200,17 @@ class Session:
         """direction은 보려는 내용의 방향. AXe의 scroll-up은 손가락을 위로 밀어 아래 내용을 보인다.
         AXe의 거리는 화면 전체에 대한 비율이라, 화면보다 작은 목록이면 그만큼 줄인다."""
         finger = {"down": "up", "up": "down", "right": "left", "left": "right"}[direction]
-        self.axe("gesture", f"scroll-{finger}", *([f"--inside-id={inside}"] if inside else []), "--distance", f"{self.stride(direction, inside, els):.2f}")
+        self.axe("gesture", f"scroll-{finger}", *([f"--inside-id={inside}"] if inside else []), "--distance", f"{self.stride(direction, inside, els, bool(self.posture)):.2f}")
         return self.settle(0.5, 5)
 
     @staticmethod
-    def stride(direction: str, inside: str | None, els: list[dict]) -> float:
+    def stride(direction: str, inside: str | None, els: list[dict], duo: bool = False) -> float:
+        """Duo는 화면이 낮아 0.5로 밀면 줄을 건너뛴다(2026-12-24 실측)."""
+        most = 0.5 if not duo else 0.4 if inside else 0.3
         i = 3 if direction in ("down", "up") else 2
         full = next((e["frame"][i] for e in els if e["type"] == "Application"), 0)
         part = next((e["frame"][i] for e in els if inside and e["id"] == inside), 0)
-        return max(0.05, 0.5 * min(1, part / full)) if full and part else 0.5
+        return max(0.05, most * min(1, part / full)) if full and part else most
 
     def scroll(self, v: dict) -> None:
         direction, inside = v.get("direction", "down"), v.get("inside")
@@ -1094,6 +1272,8 @@ class Session:
             self.openurl(s["openurl"])
         elif "relaunch" in s:
             self.relaunch()
+        elif "fold" in s:
+            self.fold(s["fold"])
         elif "wait" in s:
             self.wait_for(s["wait"])
         if expect is not None:
@@ -1111,7 +1291,7 @@ class Session:
         on = claim["on_screen"]
 
         def keep(els):
-            if not find(els, on):
+            if not any(on_view(e, els) for e in find(els, on)):
                 raise Blocked(f"내리는 동안 {show(on)}이(가) 사라짐 — on_screen은 스크롤해도 남는 요소로 적거나, 스크롤이 없는 화면이면 scan: false")
             return els
 
@@ -1197,7 +1377,7 @@ def trust_end(claim: dict, visits: list[dict]) -> None:
         if blank_bar(v["pages"][-1]):
             v.update(ended=False, why="스크롤 막대의 자리를 읽지 못해, 끝까지 보지 않은 목록이 있는지 알 수 없음")
             continue
-        bar, name = unfinished_bar(v["pages"]), unseen_list(
+        bar, name = unfinished_bar(v["pages"], bool(claim.get("postures"))), unseen_list(
             v["pages"], spans, [x["box"] for x in v["parts"] if x["box"] and x["ended"] and not x["moved"]])
         if bar or name:
             where = "막대 위치 x {:.0f}, y {:.0f}~{:.0f}".format(bar["frame"][0], bar["frame"][1], bar["frame"][1] + bar["frame"][3]) if bar else f"'{name}'이(가) 있는 쪽"
@@ -1274,13 +1454,14 @@ def clip_restore(items: list, text: str) -> bool:
     return cp.stdout.strip() in ("restored", "other")
 
 
-def visit(s: Session, claim: dict) -> dict:
+def visit(run: Path, s: Session, claim: dict) -> dict:
     """앱을 새로 깔고 조작한 뒤 화면을 읽는다. 결과는 사실만 적고 판정은 verdict가 한다."""
     seen = {"state": "done", "step": 0, "reason": "", "pages": [], "top": 0, "ended": True, "why": "", "moved": False, "shot": ""}
     watch_at = crash_at(claim) if crash_claim(claim) else None
     step = 0
     try:
         s.reset()
+        s.pose(run)
         s.start()
         if watch_at == 0:
             s.watch(CRASH_WATCH)
@@ -1291,7 +1472,7 @@ def visit(s: Session, claim: dict) -> dict:
                 s.watch(CRASH_WATCH)
             s.shot(f"step-{step:02d}")
         step = len(claim["steps"]) + 1
-        s.wait_for(claim["on_screen"])
+        s.wait_for(claim["on_screen"], shown=True)
         s.settle()
         seen["shot"] = s.shot("final")
         seen.update(s.scan(claim))
@@ -1302,11 +1483,11 @@ def visit(s: Session, claim: dict) -> dict:
     except Frozen:
         seen.update(state="frozen", reason="앱이 멈춤(화면이 응답하지 않음)")
     except Blocked as e:
-        seen.update(state="blocked", reason=str(e), unreadable=isinstance(e, Unreadable))
+        seen.update(state="blocked", reason=str(e), unreadable=isinstance(e, Unreadable), app_ok=getattr(e, "app_ok", False))
     if seen["state"] != "done":
         seen["step"] = step
         seen["shot"] = s.shot("stopped")
-        if seen.get("unreadable") and s.app_was_stuck():
+        if seen.get("unreadable") and not seen.pop("app_ok", False) and s.app_was_stuck():
             seen.update(state="frozen", reason="앱이 멈춤(앱을 끄니 화면이 다시 읽힘)", unreadable=False)
     seen["notes"] = s.notes
     return seen
@@ -1314,13 +1495,15 @@ def visit(s: Session, claim: dict) -> dict:
 
 def measure(claim: dict, side: str, n: int, seen: dict) -> dict:
     """본 화면에서 항목 하나의 증상과 기대를 잰다."""
-    res = {"claim": claim["id"], "side": side, "n": n, "symptom": [], "expected": [],
+    res = {"claim": claim["id"], "posture": claim.get("posture"), "side": side, "n": n, "symptom": [], "expected": [],
            **{k: seen[k] for k in ("state", "step", "reason", "shot", "notes")}}
     if seen["state"] == "done":
         for name in ("symptom", "expected"):
             for i, c in enumerate(claim.get(name, [])):
-                if "look" in c:
-                    res[name].append({"look": c["look"], "key": f"{claim['id']}/{side}/{n}/{name}/{i}", "value": None, "pending": True})
+                if "look" in c and not seen["shot"]:
+                    res[name].append({"look": c["look"], "value": None, "detail": "스크린샷이 없어 볼 수 없음"})
+                elif "look" in c:
+                    res[name].append({"look": c["look"], "key": f"{name_of(claim)}/{side}/{n}/{name}/{i}", "value": None, "pending": True})
                 else:
                     v, detail = judge(c, seen["pages"], seen["ended"], seen["top"], seen["why"], seen["parts"])
                     res[name].append({"check": c, "value": v, "detail": detail})
@@ -1329,7 +1512,7 @@ def measure(claim: dict, side: str, n: int, seen: dict) -> dict:
 
 def visit_key(claim: dict) -> str:
     """이 값이 같은 항목은 조작과 볼 화면이 같아, 한 번 돈 결과를 함께 쓴다."""
-    return json.dumps([claim["steps"], claim["on_screen"], scans(claim), claim.get("scroll_inside"),
+    return json.dumps([claim.get("posture"), claim["steps"], claim["on_screen"], scans(claim), claim.get("scroll_inside"),
                        crash_at(claim) if crash_claim(claim) else None], sort_keys=True, ensure_ascii=False)
 
 
@@ -1345,10 +1528,10 @@ def side_app(run: Path, side: str) -> tuple[dict, Path]:
     return rec, path
 
 
-def session(run: Path, udid: str, side: str, sc: dict, folder: Path) -> Session:
+def session(run: Path, udid: str, side: str, sc: dict, folder: Path, posture: str | None = None) -> Session:
     rec, path = side_app(run, side)
     bundles = {a["bundle"] for a in read_json(run / "apps.json", {}).values()}
-    return Session(udid, rec, path, sc.get("launch", {}), folder, bundles)
+    return Session(udid, rec, path, sc.get("launch", {}), folder, bundles, posture)
 
 
 def describe(res: dict) -> str:
@@ -1367,20 +1550,22 @@ def run_all(run: Path, mode: str) -> dict:
     udid = run_udid(run)
     sc = load_scenario(run)
     need_symptom(sc, mode)
+    check_device(sc, is_duo(udid))
     sides = SIDES if mode == "fix" else ("after",)
     apps = {s: side_app(run, s)[0]["hash"] for s in sides}
     (run / "results.json").unlink(missing_ok=True)  # 도중에 멈추면 옛 결과로 판정하지 않게
     shutil.rmtree(run / "runs", ignore_errors=True)
     out = {"scenario": scenario_hash(sc), "mode": mode, "repeat": REPEAT, "apps": apps, "attempts": []}
     groups: dict[str, list[dict]] = {}
-    for c in sc["claims"]:
+    for c in (x for c in sc["claims"] for x in cases(c)):
         groups.setdefault(visit_key(c), []).append(c)
     unreadable = 0
     for claims in groups.values():
         visits = []
         for n in range(1, REPEAT + 1):
             for side in sides:
-                seen = visit(session(run, udid, side, sc, run / "runs" / claims[0]["id"] / f"{side}-{n}"), claims[0])
+                folder = run / "runs" / name_of(claims[0]) / f"{side}-{n}"
+                seen = visit(run, session(run, udid, side, sc, folder, claims[0].get("posture")), claims[0])
                 unreadable = unreadable + 1 if seen.get("unreadable") else 0
                 if unreadable >= 2:
                     raise DRError(f"시뮬레이터 화면을 두 번 잇달아 읽지 못해 멈춤 — `finish` 뒤 다시 `begin`: {seen['reason']}")
@@ -1390,7 +1575,7 @@ def run_all(run: Path, mode: str) -> dict:
             for side, n, seen in visits:
                 res = measure(c, side, n, seen)
                 out["attempts"].append(res)
-                print(f"{c['id']} {SIDE_KO[side]} {n}/{REPEAT}: {describe(res)}", flush=True)
+                print(f"{name_of(c)} {SIDE_KO[side]} {n}/{REPEAT}: {describe(res)}", flush=True)
     if scenario_hash(load_scenario(run)) != out["scenario"]:
         raise DRError("돌리는 동안 시나리오가 바뀌었습니다 — 다시 `run`")
     write_json(run / "results.json", out)
@@ -1499,21 +1684,22 @@ def verdict(run: Path) -> tuple[str, str]:
         raise DRError("눈으로 판단할 것이 남았습니다(스크린샷을 보고 `look`): " + ", ".join(pending), 2)
     sides = SIDES if data["mode"] == "fix" else ("after",)
     rows, levels, details = [], [], []
-    for c in sc["claims"]:
+    duo = any("postures" in c for c in sc["claims"])
+    for c in (x for c in sc["claims"] for x in cases(c)):
         got = {}
         for side in sides:
-            tries = [a for a in data["attempts"] if a["claim"] == c["id"] and a["side"] == side]
+            tries = [a for a in data["attempts"] if a["claim"] == c["id"] and a.get("posture") == c.get("posture") and a["side"] == side]
             if len(tries) != data["repeat"]:
-                raise DRError(f"{c['id']} {SIDE_KO[side]} 결과가 모자랍니다 — 다시 `run`")
+                raise DRError(f"{name_of(c)} {SIDE_KO[side]} 결과가 모자랍니다 — 다시 `run`")
             got[side] = side_outcome(c, tries)
             for a in tries:
-                details.append(f"- {c['id']} {SIDE_KO[side]} {a['n']}회: {describe(a)}"
+                details.append(f"- {name_of(c)} {SIDE_KO[side]} {a['n']}회: {describe(a)}"
                                + "".join(f" · 참고: {x}" for x in a["notes"]) + (f" · `{a['shot']}`" if a.get("shot") else ""))
         level, text = verdict_of(c, data["mode"], got.get("before"), got["after"])
         if any("look" in x for x in c.get("symptom", []) + c["expected"]):
             text += " (눈으로 판단)"
         levels.append(level)
-        rows.append(f"| {c['id']} | {c['text'].replace('|', '/')} | {outcome_ko(c, got['before']) if 'before' in got else '-'} "
+        rows.append(f"| {c['id']} | {posture_ko(c) + ' | ' if duo else ''}{c['text'].replace('|', '/')} | {outcome_ko(c, got['before']) if 'before' in got else '-'} "
                     f"| {outcome_ko(c, got['after'])} | {MARK[level]} {text} |")
     total = overall(levels)
     note = []
@@ -1525,7 +1711,7 @@ def verdict(run: Path) -> tuple[str, str]:
         total = overall([total, WARN])
         note = ["> ⚠️ **확인한 코드와 다름:** 빌드를 시작한 뒤 작업 폴더가 바뀌었습니다. 이 결과는 지금 코드의 결과가 아닙니다.", ""]
     head = {OK: "✅ 모두 확인됨", WARN: "⚠️ 확인하지 못한 것이 있음", FAIL: "❌ 고쳐지지 않았거나 깨진 것이 있음"}[total]
-    lines = [f"**결과: {head}**", "", "| 항목 | 확인한 내용 | 수정 전 | 수정 후 | 판정 |", "|---|---|---|---|---|", *rows, ""]
+    lines = [f"**결과: {head}**", "", f"| 항목 | {'자세 | ' if duo else ''}확인한 내용 | 수정 전 | 수정 후 | 판정 |", "|---" * (5 + duo) + "|", *rows, ""]
     lines += note
     lines += ["### 실행 기록", "", *details, "", f"시나리오: `{run / 'scenario.json'}`"]
     text = "\n".join(lines)
@@ -1558,7 +1744,7 @@ def finish(run: Path) -> list[str]:
 
 # ---------------------------------------------------------------- CLI
 
-ALLOWED = {"sim": {"device"}, "code": {"repo", "base", "new"}, "try": {"claim", "side"}, "run": {"new", "no-before"}}
+ALLOWED = {"open": {"posture"}, "sim": {"device"}, "code": {"repo", "base", "new"}, "try": {"claim", "side"}, "run": {"new", "no-before"}}
 
 
 def main(argv: list[str]) -> int:
@@ -1608,26 +1794,36 @@ def dispatch(cmd: str, pos: list[str], opts: dict, run: Path | None) -> int:
     elif cmd == "from" and n == 2:
         print("옮김: " + ", ".join(carry_over(run, run_path(pos[1]))))
     elif cmd == "open" and n == 2 and pos[1] in SIDES:
-        sc = read_json(run / "scenario.json", {}) or {}
-        s = session(run, run_udid(run), pos[1], sc, run / "try" / "open")
-        s.reset()
-        s.start()
-        s.settle()
+        sc, udid, posture = read_json(run / "scenario.json", {}) or {}, run_udid(run), opts.get("posture")
+        if (posture in POSTURES) != is_duo(udid) or posture not in (None, *POSTURES):
+            raise DRError("iPhone Duo면 --posture=closed나 --posture=open을 적고, 아니면 적지 않습니다", 2)
+        s = session(run, udid, pos[1], sc, run / "try" / "open", posture)
+        try:
+            s.reset()
+            s.pose(run)
+            s.start()
+            s.settle()
+        except (Blocked, Crashed, Frozen) as e:
+            raise DRError(f"띄우지 못함: {str(e) or ('앱이 꺼짐' if isinstance(e, Crashed) else '앱이 멈춤')}") from e
         print(f"띄움 — 화면은 `design_review.py ui list {run} {s.udid}`로 봅니다")
     elif cmd == "scenario" and n == 1:
-        print(f"형식 맞음: 항목 {len(load_scenario(run)['claims'])}개")
+        sc = load_scenario(run)
+        if (run / "sim.json").exists():
+            check_device(sc, is_duo(read_json(run / "sim.json")["udid"]))
+        print(f"형식 맞음: 항목 {len(sc['claims'])}개")
     elif cmd == "try" and n == 1:
         udid, sc, side = run_udid(run), load_scenario(run), opts.get("side", "after")
         claims = [c for c in sc["claims"] if opts.get("claim") in (None, c["id"])]
         if side not in SIDES or not claims:
             raise DRError("--side는 before나 after, --claim은 시나리오의 항목 ID입니다", 2)
-        for c in claims:
-            folder = run / "try" / f"{c['id']}-{side}"
+        check_device(sc, is_duo(udid))
+        for c in (x for c in claims for x in cases(c)):
+            folder = run / "try" / f"{name_of(c)}-{side}"
             shutil.rmtree(folder, ignore_errors=True)
-            seen = visit(session(run, udid, side, sc, folder), c)
+            seen = visit(run, session(run, udid, side, sc, folder, c.get("posture")), c)
             trust_end(c, [seen])
             res = measure(c, side, 1, seen)
-            print(f"{c['id']} {SIDE_KO[side]} (시험): {describe(res)}" + "".join(f" · 참고: {x}" for x in res["notes"]) + f"\n  {folder}")
+            print(f"{name_of(c)} {SIDE_KO[side]} (시험): {describe(res)}" + "".join(f" · 참고: {x}" for x in res["notes"]) + f"\n  {folder}")
     elif cmd == "run" and n == 1:
         if {"new", "no-before"} <= set(opts):
             raise DRError("--new와 --no-before는 함께 쓰지 않습니다", 2)
