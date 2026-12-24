@@ -67,7 +67,11 @@ class Blocked(Exception):
 
 
 class Unreadable(Blocked):
-    """화면 자체를 읽지 못함. 앱이 아니라 시뮬레이터 문제다."""
+    """화면 자체를 읽지 못함. 앱이 아니라 시뮬레이터 문제다. app_ok면 앱의 화면은 읽혔으므로 앱이 멈춘 것인지 따지지 않는다."""
+
+    def __init__(self, msg: str, app_ok: bool = False):
+        super().__init__(msg)
+        self.app_ok = app_ok
 
 
 class Crashed(Exception):
@@ -432,7 +436,7 @@ def check_step(s, where: str) -> None:
         if v is not True:
             raise bad(where, "relaunch는 true입니다")
     elif kind == "fold":
-        if v not in POSTURES:
+        if not isinstance(v, str) or v not in POSTURES:
             raise bad(where, f"fold는 {', '.join(POSTURES)} 중 하나입니다")
     elif kind == "wait":
         check_target(v, f"{where}.wait")
@@ -741,6 +745,20 @@ def bars_in(page: list[dict], box: list[float] | None) -> list[dict]:
         not box or box[0] <= b["frame"][0] + b["frame"][2] / 2 <= box[0] + box[2] and overlap(box, b["frame"]) >= 0.5)]
 
 
+def bar_rows(page: list[dict], bar: dict) -> set[tuple]:
+    """오른쪽 끝이 이 막대에 닿는 줄들."""
+    bx, by, _, bh = bar["frame"]
+    return {(e["type"], e["id"], e["label"]) for e in page if e["type"] not in ("Slider", "Application") and (e["id"] or e["label"])
+            and -40 <= bx - e["frame"][0] - e["frame"][2] <= 40 and by <= e["frame"][1] + e["frame"][3] / 2 <= by + bh}
+
+
+def on_view(e: dict, els: list[dict]) -> bool:
+    """조금이라도 화면 안에 있는지. 화면 밖 요소가 목록에 나오는 화면(VStack 등)이 있다."""
+    app = next((a["frame"] for a in els if a["type"] == "Application" and a["frame"][2]), None)
+    x, y, w, h = e["frame"]
+    return not app or (min(x + w, app[2]) - max(x, 0) > 1 and min(y + h, app[3]) - max(y, 0) > 1)
+
+
 def unfinished_bar(pages: list[list[dict]]) -> dict | None:
     """처음부터 끝까지 본 적이 없는 세로 목록의 막대. 제목이 접히면 막대의 위쪽만 바뀌므로 자리가 겹치면 같은 막대로 본다."""
     seen: list[dict] = []
@@ -752,12 +770,13 @@ def unfinished_bar(pages: list[list[dict]]) -> dict | None:
         for _, i, j in pairs:  # 안에 든 목록의 막대를 바깥 것과 합치지 않게 가까운 것끼리 하나씩만 짝짓는다
             if j not in match and i not in match.values():
                 match[j] = i
-        if n == 1:  # 펼친 직후의 Duo는 목록이 옆으로 옮겨 자리를 잡는다. 높이와 쪽수가 같은 짝이 하나뿐이면 같은 막대다
-            old, new = [i for i in range(len(seen)) if i not in match.values()], [j for j in range(len(now)) if j not in match]
-            if len(old) == len(new) == 1:
-                o, b = seen[old[0]], now[new[0]]
-                if o["pages"] == b["pages"] and all(abs(o["frame"][k] - b["frame"][k]) <= 6 for k in (1, 3)):
-                    match[new[0]] = old[0]
+        if n:  # 펼친 직후의 Duo는 목록이 옆으로 넓어지며 막대도 옮겨 간다. 막대에 닿은 줄이 그대로일 때만 같은 목록이다
+            for i, o in enumerate(seen):
+                for j, b in enumerate(now):
+                    if i not in match.values() and j not in match and o["pages"] == b["pages"]:
+                        was, rows = bar_rows(pages[n - 1], o), bar_rows(page, b)
+                        if len(was & rows) >= 3 and len(was & rows) >= 0.8 * max(len(was), len(rows)):
+                            match[j] = i
         for j, b in enumerate(now):
             if j not in match:
                 seen.append({"low": 100, "high": 0})
@@ -861,6 +880,8 @@ def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: 
     t = check[kind]
     gone = "끝까지 내려도 없음" if len(pages) > 1 else "이 화면에 없음"
     found = [e for p in pages for e in find(p, t)]
+    if kind in ("exists", "absent") and found and not any(on_view(e, p) for p in pages for e in find(p, t)):
+        return None, "요소는 있지만 화면 안에 보인 적이 없음"
     if kind == "exists":
         if found:
             return True, "보임"
@@ -915,7 +936,7 @@ class Session:
         (run / "shots").mkdir(exist_ok=True)  # design_review가 방향을 보려고 찍는 자리
         with contextlib.suppress(DRError, KeyError, TypeError):  # 읽지 못하면 아래에서 맞춘다
             now = dr.axe(self.udid, "displays")
-            if self.in_posture(now) and now["activeScreen"]["orientation"] == ("portrait" if self.posture == "closed" else "landscape"):
+            if self.in_posture(now) and self.upright(now):
                 return
         try:
             dr._duo_set_axe(run, self.udid, self.posture)
@@ -930,6 +951,10 @@ class Session:
         _, display, degrees = POSTURES[self.posture]
         return dr.AXE_DISPLAYS.get(now["activeScreen"]["role"]) == display and abs(now["hinge"]["degrees"] - degrees) <= 2
 
+    def upright(self, now: dict) -> bool:
+        """맡은 방향인지. 닫힘은 세로, 펼침은 가로만 확인한다."""
+        return now["activeScreen"]["orientation"] == ("portrait" if self.posture == "closed" else "landscape")
+
     def fold(self, to: str) -> None:
         """앱을 켠 채 경첩만 움직인다. duo_set은 늘 먼저 펴고 방향까지 돌려, 확인하려는 것과 다른 변화가 끼어든다.
         화면이 바뀌는 도중에 읽으면 오래 멈춘 뒤 실패하므로(2026-12-24 실측) 켜진 화면부터 확인한다."""
@@ -940,20 +965,35 @@ class Session:
         except DRError as e:
             if not self.alive():
                 raise Crashed() from e
-            raise Unreadable(f"{POSTURES[to][0]} 자세로 바꾸지 못함: {e}") from e
+            try:
+                ok = not is_frozen(dr.ui_elements(self.udid))
+            except DRError:
+                ok = False
+            raise Unreadable(f"{POSTURES[to][0]} 자세로 바꾸지 못함: {e}", app_ok=ok) from e
         self.watch(1)
         self.settle()
 
     def fit(self, els: list[dict]) -> list[dict]:
         """Duo에서 읽은 화면이 있어야 할 자세의 것인지 보고, 앱 크기를 바로잡는다. AXe는 펼친 가로 화면에서도 앱 크기를 세로로 준다."""
-        try:
-            now = dr.axe(self.udid, "displays")
-            size = [float(now["activeScreen"][k]) for k in ("width", "height")]
-            good = self.in_posture(now)
-        except (DRError, KeyError, TypeError) as e:
-            raise Unreadable(f"자세를 읽지 못함: {e}") from e
-        if not good:
-            raise Blocked(f"{POSTURES[self.posture][0]} 자세여야 하는데 바뀌어 있음")
+        end, failed = clock() + 4, False
+        while True:
+            try:
+                now = dr.axe(self.udid, "displays")
+                size = [float(now["activeScreen"][k]) for k in ("width", "height")]
+                good, upright = self.in_posture(now), self.upright(now)
+            except (DRError, KeyError, TypeError) as e:
+                if failed:
+                    raise Unreadable(f"자세를 읽지 못함: {e}", app_ok=True) from e
+                failed = True
+                continue
+            if not good:
+                raise Blocked(f"{POSTURES[self.posture][0]} 자세여야 하는데 바뀌어 있음")
+            if upright:
+                break
+            if clock() >= end:
+                raise Blocked("화면 방향이 다름 — 닫힘은 세로, 펼침은 가로만 확인함")
+            sleep(0.5)  # 접거나 편 직후에는 방향이 늦게 따라온다. 그동안 읽은 화면은 버린다
+            els = dr.ui_elements(self.udid)
         return [{**e, "frame": [*e["frame"][:2], *size]} if e["type"] == "Application" and [round(x) for x in e["frame"][:1:-1]] == [round(x) for x in size] else e
                 for e in els]
 
@@ -1009,8 +1049,9 @@ class Session:
             dr.simctl("terminate", self.udid, self.app["bundle"], check=False)
             sleep(1)
             start = clock()
-            return bool(dr.ui_elements(self.udid)) and clock() - start < 10
-        except DRError:
+            back = bool(dr.ui_elements(self.udid)) and clock() - start < 10
+            return back and (not self.posture or self.in_posture(dr.axe(self.udid, "displays")))
+        except (DRError, KeyError, TypeError):
             return False
 
     def settle(self, hold: float = 0.8, limit: float = 8) -> list[dict]:
@@ -1431,11 +1472,11 @@ def visit(run: Path, s: Session, claim: dict) -> dict:
     except Frozen:
         seen.update(state="frozen", reason="앱이 멈춤(화면이 응답하지 않음)")
     except Blocked as e:
-        seen.update(state="blocked", reason=str(e), unreadable=isinstance(e, Unreadable))
+        seen.update(state="blocked", reason=str(e), unreadable=isinstance(e, Unreadable), app_ok=getattr(e, "app_ok", False))
     if seen["state"] != "done":
         seen["step"] = step
         seen["shot"] = s.shot("stopped")
-        if seen.get("unreadable") and s.app_was_stuck():
+        if seen.get("unreadable") and not seen.pop("app_ok", False) and s.app_was_stuck():
             seen.update(state="frozen", reason="앱이 멈춤(앱을 끄니 화면이 다시 읽힘)", unreadable=False)
     seen["notes"] = s.notes
     return seen
@@ -1746,10 +1787,13 @@ def dispatch(cmd: str, pos: list[str], opts: dict, run: Path | None) -> int:
         if (posture in POSTURES) != is_duo(udid) or posture not in (None, *POSTURES):
             raise DRError("iPhone Duo면 --posture=closed나 --posture=open을 적고, 아니면 적지 않습니다", 2)
         s = session(run, udid, pos[1], sc, run / "try" / "open", posture)
-        s.reset()
-        s.pose(run)
-        s.start()
-        s.settle()
+        try:
+            s.reset()
+            s.pose(run)
+            s.start()
+            s.settle()
+        except (Blocked, Crashed, Frozen) as e:
+            raise DRError(f"띄우지 못함: {str(e) or ('앱이 꺼짐' if isinstance(e, Crashed) else '앱이 멈춤')}") from e
         print(f"띄움 — 화면은 `design_review.py ui list {run} {s.udid}`로 봅니다")
     elif cmd == "scenario" and n == 1:
         sc = load_scenario(run)

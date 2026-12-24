@@ -490,6 +490,42 @@ class Duo(Base):
             self.assertEqual(self.cli("run", run)[0], 1)  # 두 번 잇달아 읽지 못해 멈춘다
         self.assertEqual(hinge.call_count, 2)
 
+    def test_not_the_apps_fault(self):
+        """앱의 화면은 읽히는데 자세를 못 읽거나 접지 못하면, 앱이 멈춘 것(❌)이 아니라 확인 못 함이다."""
+        real, on = dr.axe, []
+
+        def broken(udid, *a, **k):
+            if a[0] == "displays" and self.dev.up and self.dev.app is self.dev.apps["after"]:
+                raise vf.DRError("못 읽음")
+            return real(udid, *a, **k)
+        run = self.ready(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
+        with mock.patch.object(dr, "axe", broken):
+            self.cli("run", run)
+        self.assertEqual(self.cli("verdict", run)[0], 3)
+        self.assertEqual(self.cli("finish", run)[0], 0)
+        run = self.ready(FakeApp(["a", "x"]), FakeApp(["a"]), [self.folding("open", "closed")])
+        hinge = dr._axe_hinge
+
+        def stuck(udid, degrees, display):
+            if self.dev.up and self.dev.app is self.dev.apps["after"]:
+                raise vf.DRError("켜지지 않음")
+            return hinge(udid, degrees, display)
+        with mock.patch.object(dr, "_axe_hinge", stuck):
+            self.cli("run", run)
+        self.assertEqual(self.cli("verdict", run)[0], 3)
+
+    def test_other_orientation_is_unknown(self):
+        real = dr.axe
+
+        def turned(udid, *a, **k):
+            r = real(udid, *a, **k)
+            if a[0] == "displays" and self.dev.up and self.dev.app is self.dev.apps["after"]:
+                r = {**r, "activeScreen": {**r["activeScreen"], "orientation": "portrait"}}
+            return r
+        with mock.patch.object(dr, "axe", turned):
+            rc, out, _ = self.verdict(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
+        self.assertEqual((rc, "화면 방향이 다름" in out), (3, True), out)
+
     def test_posture_changed_from_outside_is_unknown(self):
         self.dev.drift = "tap"
         rc, out, _ = self.verdict(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
@@ -633,6 +669,14 @@ class Device(Base):
         return [dict(APP, frame=[0.0, 0.0, 402.0, 874.0]), at("목록", 60, 30), at("탭", 800, 50, type="Button")] + [
             at(r, y + h * i, h) for i, r in enumerate(rows)] + list(extra)
 
+    def test_off_screen_is_not_seen(self):
+        app = dict(APP, frame=[0.0, 0.0, 400.0, 800.0])
+        def look(kind, *frames):
+            return vf.judge({kind: {"id": "x"}}, [[app, *[dict(el("x", id="x"), frame=f) for f in frames]]], True)[0]
+        self.assertEqual((look("exists", [0.0, 790.0, 80.0, 40.0]), look("absent", [0.0, 790.0, 80.0, 40.0])), (True, False))
+        self.assertEqual((look("exists", [500.0, 90.0, 80.0, 40.0]), look("absent", [500.0, 90.0, 80.0, 40.0])), (None, None))
+        self.assertEqual((look("exists"), look("absent")), (False, True))
+
     def test_unfinished_bar(self):
         def bar(n, at, x=370.0, y=60.0, h=750.0):
             return dict(el(f"Vertical scroll bar, {n} pages", type="Slider", value=f"{at}%"), frame=[x, y, 30.0, h])
@@ -640,9 +684,12 @@ class Device(Base):
         self.assertIsNone(vf.unfinished_bar(moved))
         self.assertIsNone(vf.unfinished_bar([[bar(3, 0)], [bar(3, 50, y=20.0, h=790.0)], [bar(3, 100, y=20.0, h=790.0)]]))  # 제목이 접힘
         self.assertIsNone(vf.unfinished_bar([p + [bar(1, 0, 160.0)] for p in moved]))
-        self.assertIsNone(vf.unfinished_bar([[bar(3, 0, 834.0)], [bar(3, 0, 918.0)], [bar(3, 100, 918.0)]]))  # 펼친 직후 자리를 잡음
-        self.assertTrue(vf.unfinished_bar([[bar(3, 0, 834.0)], [bar(4, 0, 918.0)], [bar(4, 100, 918.0)]]))
-        self.assertTrue(vf.unfinished_bar([[bar(3, 0, 918.0)], [bar(3, 0, 918.0), bar(3, 0, 834.0)], [bar(3, 100, 918.0), bar(3, 0, 834.0)]]))
+        # 펼친 직후 목록이 넓어지며 막대가 옮겨 간다. 막대에 닿은 줄이 같을 때만 같은 목록이다(옆 메뉴가 닫히고 본문이 나온 것일 수 있다)
+        def rows(name, right):
+            return [dict(el(f"{name}{i}"), frame=[200.0, 100.0 + 50 * i, right - 200, 40.0]) for i in range(8)]
+        self.assertIsNone(vf.unfinished_bar([[bar(3, 0, 834.0), *rows("a", 867)], [bar(3, 0, 918.0), *rows("a", 951)], [bar(3, 100, 918.0), *rows("b", 951)]]))
+        for x in (834.0, 290.0, 913.0):
+            self.assertTrue(vf.unfinished_bar([[bar(3, 0, x), *rows("m", x + 33)], [bar(3, 0, 927.0), *rows("a", 951)], [bar(3, 100, 927.0), *rows("b", 951)]]), x)
         self.assertTrue(vf.unfinished_bar([[bar(3, 0, 918.0)], [bar(3, 0, 918.0)], [bar(3, 100, 834.0)]]))
         self.assertTrue(vf.unfinished_bar([p + [bar(4, 0, 160.0)] for p in moved]))
         self.assertTrue(vf.unfinished_bar([[bar(3, a, h=380.0), bar(3, 0, y=450.0, h=360.0)] for a in (0, 50, 100)]))  # 위아래
