@@ -60,6 +60,7 @@ class FakeDevice:
         self.screen = "home"
         self.pos = 0
         self.ignore_taps = False
+        self.stride = 2  # 한 번에 넘어가는 줄 수. 0이면 미는 자리가 목록이 아닌 것
 
     def sleep(self, s):
         self.now += s
@@ -103,7 +104,7 @@ class FakeDevice:
             self.hit("open")
         elif a[0] == "gesture" and self.screen == "list":
             top = max(0, len(self.app.rows) - 3)
-            self.pos = min(top, self.pos + 2) if a[1] == "scroll-up" else max(0, self.pos - 2)
+            self.pos = min(top, self.pos + self.stride) if a[1] == "scroll-up" else max(0, self.pos - self.stride)
 
     def ui(self, udid):
         self.now += 0.1
@@ -126,7 +127,9 @@ class Base(unittest.TestCase):
         self.dev = FakeDevice()
         env = {"VF_STATE_DIR": str(self.root / "vf"), "DR_STATE_DIR": str(self.root / "dr"), "DR_AXE": "/fake/axe"}
         devices = [{"udid": UDID, "name": vf.SIM_NAME, "runtime": "27.2", "state": "Shutdown", "family": "iPhone", "displays": [], "foldable": False}]
-        for p in (mock.patch.dict(os.environ, env), mock.patch.object(dr, "simctl", self.dev.simctl),
+        self.clip = []  # 테스트가 진짜 Mac 클립보드를 건드리지 않게 한다
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(vf, "clip_save", lambda: self.clip.append("save") or ["원래"]),
+                  mock.patch.object(vf, "clip_restore", lambda items, text: self.clip.append((items, text)) or True), mock.patch.object(dr, "simctl", self.dev.simctl),
                   mock.patch.object(dr, "run_cmd", self.dev.run_cmd), mock.patch.object(dr, "axe", self.dev.axe),
                   mock.patch.object(dr, "ui_elements", self.dev.ui), mock.patch.object(dr, "axe_require", lambda: "2.3.0"),
                   mock.patch.object(dr, "list_devices", lambda: devices),
@@ -256,7 +259,7 @@ class EndToEnd(Base):
 
     def test_tap_that_does_nothing_is_noted_not_blocked(self):
         self.dev.ignore_taps = True
-        c = claim(steps=[{"tap": "열기"}], on_screen="열기", symptom=[{"exists": "열기"}], expected=[{"exists": "목록"}])
+        c = claim(steps=[{"tap": "열기"}], on_screen="열기", symptom=[{"exists": "열기"}], expected=[{"exists": "목록"}], scan=False)
         rc, out, _ = self.verdict(FakeApp(BUG), FakeApp(GOOD), [c])
         self.assertEqual(rc, 1)
         self.assertIn("눌렀지만 화면이 그대로", out)
@@ -279,7 +282,43 @@ class EndToEnd(Base):
         with mock.patch.object(vf, "subprocess_input", paste), mock.patch.object(dr, "axe", axe), \
                 mock.patch.object(dr, "ui_elements", lambda u: [APP, dict(fld)] + ([el("Paste", type="MenuItem"), el("Paste")] if box.get("menu") else [])):
             s.type_text("홍길동", {"id": "f"})
-        self.assertEqual(fld["value"], "홍길동")
+            self.assertEqual(self.clip, ["save", (["원래"], "홍길동")])
+            fld["value"] = ""
+            with mock.patch.object(vf, "subprocess_input", lambda cmd, text: subprocess.CompletedProcess(cmd, 1, "", "x")), self.assertRaises(vf.Blocked):
+                s.type_text("김", {"id": "f"})
+        self.assertEqual(self.clip[-1], (["원래"], "김"))  # 붙여넣지 못해도 되돌린다
+
+    def test_leading_dash_is_typed_through_stdin(self):
+        s = vf.Session(UDID, {"exe": "Exe", "bundle": "b"}, self.root, {}, self.root / "s", {"b"})
+        s.pid, self.dev.up, self.dev.ignore_taps, fld = 42, True, True, el(id="f", type="TextField")
+
+        def feed(cmd, text):
+            self.assertEqual((cmd[1:3], text in cmd), (["type", "--stdin"], False))
+            fld["value"] = text
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(vf, "subprocess_input", feed), mock.patch.object(dr, "ui_elements", lambda u: [APP, dict(fld)]):
+            s.type_text("-5", {"id": "f"})
+        self.assertEqual((fld["value"], self.clip), ("-5", []))
+
+    def test_scroll_that_never_moves_is_unknown(self):
+        self.dev.stride = 0
+        rc, out, _ = self.verdict(FakeApp(["x", *GOOD]), FakeApp(BUG), [claim()])
+        self.assertEqual((rc, "scan: false" in out), (3, True))
+        self.assertEqual(self.verdict(FakeApp(["x", "a"]), FakeApp(["a"]), [claim(scan=False)])[0], 0)
+
+    def test_list_that_became_short_is_still_checked(self):
+        self.assertEqual(self.verdict(FakeApp(["x", *GOOD]), FakeApp(["a"]), [claim()])[0], 0)
+
+    def test_skipped_rows_are_unknown(self):
+        self.dev.stride = 5
+        rows = [f"r{i}" for i in range(12)]
+        rc, out, _ = self.verdict(FakeApp(["x", *rows]), FakeApp([*rows[:4], "x", *rows[4:]]), [claim()])
+        self.assertEqual((rc, "건너뛴 곳" in out), (3, True))
+
+    def test_duplicates_far_apart_are_not_one(self):
+        c = claim(symptom=None, expected=[{"count": {"id": "a"}, "equals": 1}])
+        self.assertEqual(self.verdict(FakeApp(BUG), FakeApp(GOOD), [c], "--new")[0], 0)
+        self.assertEqual(self.verdict(FakeApp(BUG), FakeApp([*GOOD, "a"]), [c], "--new")[0], 3)
 
     def test_every_attempt_starts_clean(self):
         self.verdict(FakeApp(BUG), FakeApp(GOOD), [claim()])
@@ -351,6 +390,29 @@ class Device(Base):
         self.assertFalse((new / "results.json").exists())
 
 
+    def test_only_rundirs_are_accepted(self):
+        keep = self.root / "repo2" / "build"
+        keep.mkdir(parents=True)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(keep.parent)
+        vf.root().mkdir(parents=True, exist_ok=True)
+        for bad in ("", ".", str(keep.parent), str(vf.root())):
+            self.assertEqual(self.cli("finish", bad)[0], 2, bad)
+        self.assertTrue(keep.is_dir())
+
+    def test_second_command_on_same_rundir_is_refused(self):
+        run = self.ready(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        with vf.only_one(run):
+            self.assertEqual(self.cli("try", run)[0], 6)
+        self.assertEqual(self.cli("try", run)[0], 0)
+
+    def test_stride_follows_small_list(self):
+        small = dict(el(id="list", type="ScrollArea"), frame=[0.0, 100.0, 400.0, 200.0])
+        self.assertEqual(vf.Session.stride("down", "list", [APP, small]), 0.125)
+        self.assertEqual(vf.Session.stride("down", None, [APP, small]), 0.5)
+
+
 class Code(Base):
     def git(self, *a):
         subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
@@ -374,6 +436,49 @@ class Code(Base):
         self.assertEqual((self.repo / "a.txt").read_text(), "new")
         self.assertEqual(self.cli("finish", run)[0], 0)
         self.assertNotIn("before-src", vf.git(self.repo, "worktree", "list"))
+
+    def test_code_changed_after_build_is_not_a_pass(self):
+        run = self.ready(FakeApp(BUG), FakeApp(GOOD), [claim()])
+        (self.repo / "a.txt").write_text("new")
+        self.assertEqual(self.cli("code", run, f"--repo={self.repo}", "--base=main")[0], 0)
+        self.assertEqual(self.cli("app", run, "after", self.make_app("built", "after"))[0], 0)
+        self.assertEqual(self.cli("run", run)[0], 0)
+        self.assertEqual(self.cli("verdict", run)[0], 0)
+        (self.repo / "a.txt").write_text("newer")
+        rc, out, _ = self.cli("verdict", run)
+        self.assertEqual((rc, "확인한 코드와 다름" in out, "모두 확인됨" in out), (3, True, False))
+        self.cli("finish", run)
+        self.assertEqual(self.cli("code", run, f"--repo={self.repo}", "--base=main")[0], 0)  # 기록만 새로 해도 통과가 되지 않는다
+        self.assertEqual(self.cli("verdict", run)[0], 3)
+
+    def test_finish_keeps_other_worktrees_and_cleans_interrupted_one(self):
+        away = self.root / "away"
+        self.git("worktree", "add", "--detach", str(away))
+        away.rename(self.root / "unplugged")
+        (self.repo / "a.txt").write_text("new")
+        run, real = Path(self.cli("rundir", "o/r")[1].strip()), dr.run_cmd
+
+        def slow(cmd, timeout=0, check=True):
+            cp = real(cmd, timeout=timeout, check=check)
+            if "add" in cmd:
+                raise vf.DRError("시간 초과")
+            return cp
+        with mock.patch.object(dr, "run_cmd", slow):
+            self.assertEqual(self.cli("code", run, f"--repo={self.repo}", "--base=main")[0], 1)
+        self.assertEqual(self.cli("finish", run)[0], 0)
+        left = vf.git(self.repo, "worktree", "list")
+        self.assertEqual(("before-src" in left, "away" in left), (False, True))
+
+    def test_hash_reads_other_encodings_and_submodules(self):
+        (self.repo / "a.txt").write_bytes("한글".encode("cp949"))
+        vf.code_hash(self.repo)
+        sub = self.root / "sub"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(sub)], check=True, capture_output=True)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "lib")
+        (self.repo / "lib/a.txt").write_text("1")
+        one = vf.code_hash(self.repo)
+        (self.repo / "lib/a.txt").write_text("2")
+        self.assertNotEqual(one, vf.code_hash(self.repo))
 
     def test_hash_sees_untracked_and_edits(self):
         seen = {vf.code_hash(self.repo)}

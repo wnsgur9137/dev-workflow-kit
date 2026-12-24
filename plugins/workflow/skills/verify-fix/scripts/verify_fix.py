@@ -23,10 +23,12 @@
   verify_fix.py finish <실행 폴더>                   기기를 놓고 worktree·빌드 폴더를 지운다
 
 종료 코드: 0 성공(verdict는 모두 확인됨) · 1 실패(verdict는 실패 판정 있음) · 2 인자·시나리오 오류
-          · 3 verdict에서 확인 못 한 것이 있음 · 4 기기 없음 · 5 쓸 수 있는 AXe 없음 · 6 기기 잠김
+          · 3 verdict에서 확인 못 한 것이 있음 · 4 기기 없음 · 5 쓸 수 있는 AXe 없음 · 6 기기 잠김(또는 같은 실행 폴더로 다른 명령이 도는 중)
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -36,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -98,6 +101,25 @@ def write_json(path: Path, data) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
     os.replace(tmp, path)
+
+
+def run_path(p: str) -> Path:
+    """`rundir`가 만든 폴더만 받는다. 아래의 build·apps를 지우므로, 다른 폴더(빈 인자면 현재 폴더)를 받으면 사용자의 것을 지운다."""
+    path = Path(p).expanduser().resolve() if p.strip() else None
+    if not path or path.parent.parent != root().resolve() or not re.fullmatch(r"\d{8}-\d{4}(-\d+)?", path.name) or not path.is_dir():
+        raise DRError(f"`rundir`가 만든 실행 폴더가 아닙니다: {p!r}", 2)
+    return path
+
+
+@contextlib.contextmanager
+def only_one(run: Path):
+    """같은 실행 폴더로 두 명령이 함께 돌면 서로의 앱을 지운다. 프로세스가 죽으면 저절로 풀린다."""
+    with open(run / ".busy", "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            raise DRError(f"이 실행 폴더로 다른 명령이 돌고 있습니다: {run}", 6) from e
+        yield
 
 
 # ---------------------------------------------------------------- 전용 시뮬레이터
@@ -207,22 +229,38 @@ def run_udid(run: Path) -> str:
 
 # ---------------------------------------------------------------- 코드·앱
 
-def git(repo: str | Path, *args: str, check: bool = True) -> str:
-    return dr.run_cmd(["git", "-C", str(repo), *args], check=check).stdout.strip()
+def git(repo: str | Path, *args: str, check: bool = True, timeout: float = 120) -> str:
+    return dr.run_cmd(["git", "-C", str(repo), *args], check=check, timeout=timeout).stdout.strip()
+
+
+def git_raw(repo: str | Path, *args: str) -> bytes:
+    """글자로 바꾸지 않은 출력. 코드에는 UTF-8이 아닌 파일이 있을 수 있다."""
+    try:
+        cp = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired as e:
+        raise DRError(f"시간 초과: git {args[0]}") from e
+    if cp.returncode != 0:
+        raise DRError(f"git {args[0]} 실패: {cp.stderr.decode(errors='replace').strip()[:300]}")
+    return cp.stdout
 
 
 def code_hash(repo: str | Path) -> str:
-    """커밋 + 커밋 안 한 변경 + 추적 안 한 파일. 빌드한 뒤 코드가 바뀌었는지 보는 데 쓴다."""
+    """커밋 + 커밋 안 한 변경 + 추적 안 한 파일(submodule 안도). 빌드한 뒤 코드가 바뀌었는지 보는 데 쓴다."""
     h = hashlib.sha256()
-    h.update(git(repo, "rev-parse", "HEAD").encode())
-    h.update(git(repo, "diff", "HEAD", "--binary", "--no-ext-diff").encode())
-    for name in sorted(filter(None, git(repo, "ls-files", "-o", "--exclude-standard", "-z").split("\0"))):
-        p = Path(repo) / name
-        h.update(name.encode())
+    h.update(git_raw(repo, "rev-parse", "HEAD"))
+    h.update(git_raw(repo, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"))
+    for raw in sorted(filter(None, git_raw(repo, "ls-files", "-o", "--exclude-standard", "-z").split(b"\0"))):
+        p = Path(repo) / os.fsdecode(raw)
+        h.update(raw)
         if p.is_symlink():
-            h.update(os.readlink(p).encode())
+            h.update(os.fsencode(os.readlink(p)))
         elif p.is_file():
             h.update(p.read_bytes())
+    for line in git_raw(repo, "ls-files", "-s", "-z").split(b"\0"):
+        if line.startswith(b"160000 "):  # diff에는 submodule이 바뀌었다는 것만 나온다
+            sub = Path(repo) / os.fsdecode(line.split(b"\t", 1)[1])
+            if (sub / ".git").exists():
+                h.update(code_hash(sub).encode())
     return h.hexdigest()
 
 
@@ -244,9 +282,10 @@ def code_begin(run: Path, repo: str, base: str | None, new: bool) -> dict:
         src = run / "before-src"
         if src.exists():
             raise DRError(f"수정 전 코드가 이미 있습니다: {src}", 2)
-        git(top, "worktree", "add", "--detach", str(src), rec["base"])
         rec["before_src"] = str(src)
-    write_json(run / "code.json", rec)
+    write_json(run / "code.json", rec)  # 꺼내다 멈춰도 finish가 어느 저장소의 worktree인지 알 수 있게 먼저 적는다
+    if not new:
+        git(top, "worktree", "add", "--detach", rec["before_src"], rec["base"], timeout=1800)
     return rec
 
 
@@ -287,6 +326,8 @@ def app_add(run: Path, side: str, src: Path) -> dict:
     if other and other["hash"] == info["hash"]:
         shutil.rmtree(dest)
         raise DRError("수정 전 앱과 수정 후 앱이 똑같습니다 — 수정이 앱에 들어가지 않았습니다(scheme·빌드 폴더를 확인하세요)")
+    if side == "after":
+        info["code"] = (read_json(run / "code.json") or {}).get("code")
     apps[side] = info
     write_json(run / "apps.json", apps)
     return info
@@ -507,36 +548,66 @@ def is_frozen(els: list[dict]) -> bool:
     return all(e["type"] == "Application" and not any(e["frame"][2:]) for e in els)
 
 
-def judge(check: dict, pages: list[list[dict]], ended: bool) -> tuple[bool | None, str]:
-    """확인 하나를 화면 목록(맨 위부터 끝까지)으로 잰다. None은 알 수 없음."""
+def _key(e: dict) -> tuple:
+    return e["type"], e["id"], e["label"], e["value"]
+
+
+def _ys(els: list[dict]) -> dict[tuple, float]:
+    """한 화면에 하나만 있는 요소의 세로 위치."""
+    n = Counter(map(_key, els))
+    return {_key(e): e["frame"][1] for e in els if n[_key(e)] == 1}
+
+
+def shift(a: list[dict], b: list[dict]) -> float | None:
+    """두 화면에 함께 있는 요소가 움직인 거리. None이면 움직인 요소가 겹치지 않아, 이어진 화면인지 알 수 없다."""
+    ya, yb = _ys(a), _ys(b)
+    moved = Counter(round(yb[k] - ya[k]) for k in ya.keys() & yb.keys() if abs(yb[k] - ya[k]) > 1)
+    return moved.most_common(1)[0][0] if moved else None
+
+
+def count_rows(t, pages: list[list[dict]]) -> int | None:
+    """맨 위부터 끝까지 이어진 화면들에서 센다. 같은 이름이 다른 자리에 또 나와 하나인지 알 수 없으면 None."""
+    hits = [Counter(map(_key, find(p, t))) for p in pages]
+    if len(pages) == 1:
+        return sum(hits[0].values())
+    for k in {k for h in hits for k in h}:
+        at = [i for i, h in enumerate(hits) if k in h]
+        if any(hits[i][k] > 1 for i in at) or at[-1] - at[0] + 1 != len(at):
+            return None
+        ys = [next(e["frame"][1] for e in pages[i] if _key(e) == k) for i in at]
+        fixed = len(at) == len(pages) and max(ys) - min(ys) <= 2
+        for i, y, nxt in zip(at, ys, ys[1:]):
+            by = shift(pages[i], pages[i + 1])
+            if not fixed and (by is None or abs(nxt - y - by) > 2):
+                return None
+    return len({k for h in hits for k in h})
+
+
+def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: str = "끝까지 내리지 못함") -> tuple[bool | None, str]:
+    """확인 하나를 본 화면들로 잰다. pages[top:]가 맨 위부터 끝까지다. None은 알 수 없음(why는 그 까닭)."""
     kind = next(k for k in check if k in CHECK_KINDS)
     if kind == "alive":
         return check["alive"], "앱이 켜져 있음"  # 꺼졌으면 여기까지 오지 않는다. symptom의 alive: false는 아래 classify가 본다
     t = check[kind]
     gone = "끝까지 내려도 없음" if len(pages) > 1 else "이 화면에 없음"
-    hits = [find(p, t) for p in pages]
-    found = [e for h in hits for e in h]
+    found = [e for p in pages for e in find(p, t)]
     if kind == "exists":
         if found:
             return True, "보임"
-        return (False, gone) if ended else (None, "끝까지 내리지 못함")
+        return (False, gone) if ended else (None, why)
     if kind == "absent":
         if found:
             return False, "보임"
-        return (True, gone) if ended else (None, "끝까지 내리지 못함")
+        return (True, gone) if ended else (None, why)
     if kind == "count":
         if not ended:
-            return None, "끝까지 내리지 못해 셀 수 없음"
-        if len(pages) == 1:
-            n = len(found)
-        else:
-            keys = [[(e["type"], e["id"], e["label"], e["value"]) for e in h] for h in hits]
-            if any(len(set(k)) != len(k) for k in keys):
-                return None, "이름이 같은 요소가 여러 화면에 걸쳐 있어 셀 수 없음"
-            n = len({k for ks in keys for k in ks})
+            return None, why
+        n = count_rows(t, pages[top:])
+        if n is None:
+            return None, "이름이 같은 요소가 여러 곳에 있어 셀 수 없음"
         return n == check["equals"], f"{n}개"
     if not found:
-        return (False, "요소가 없음") if ended else (None, "끝까지 내리지 못함")
+        return (False, "요소가 없음") if ended else (None, why)
     vals = {e["value"] if kind == "value" else e["enabled"] for e in found}
     if len(vals) > 1:
         return None, f"맞는 요소가 여럿이고 값이 다름: {sorted(map(str, vals))[:4]}"
@@ -686,9 +757,19 @@ class Session:
         self.tap(into)
         old = self.field_value(into)
         if text.isascii() and text.isprintable():
-            self.axe("type", text)
-        else:
+            self.axe_input("type", text=text)  # 인자로 넘기면 -로 시작하는 글자를 옵션으로 읽는다
+            self.typed(text, into, old)
+            return
+        # AXe가 시뮬레이터 클립보드를 바꾸면 Mac 클립보드도 함께 바뀐다(2026-12-24 실측)
+        saved = clip_save()
+        try:
             self.paste(text, into)
+            self.typed(text, into, old)
+        finally:
+            if not clip_restore(saved, text):
+                self.notes.append("Mac 클립보드를 되돌리지 못함")
+
+    def typed(self, text: str, into, old: str) -> None:
         end = clock() + 5
         while True:
             got = self.field_value(into)
@@ -702,15 +783,20 @@ class Session:
                 raise Blocked(f"{show(into)}에 넣은 글자가 다름: {got[:60]!r}")
             sleep(0.4)
 
+    def axe_input(self, *args: str, text: str) -> None:
+        cp = subprocess_input([dr._axe_bin() or "axe", *args, "--stdin", "--udid", self.udid], text)
+        if cp.returncode != 0:
+            if not self.alive():
+                raise Crashed()
+            raise Blocked(f"axe {' '.join(args)} 실패: {cp.stderr.strip()[:200]}")
+
     def field_value(self, into) -> str:
         hits = [e for e in find(self.read(), into) if e["type"] not in ("StaticText", "Group")]
         return hits[0]["value"] if hits else ""
 
     def paste(self, text: str, into) -> None:
         """자판에 없는 글자(한글 등)는 클립보드에 넣고 입력칸을 길게 눌러 뜬 메뉴로 붙여넣는다."""
-        cp = subprocess_input([dr._axe_bin() or "axe", "clipboard", "copy", "--stdin", "--udid", self.udid], text)
-        if cp.returncode != 0:
-            raise Blocked(f"클립보드에 넣지 못함: {cp.stderr.strip()[:200]}")
+        self.axe_input("clipboard", "copy", text=text)
         menu = ("Paste", "붙여넣기")
         for _ in range(3):
             self.axe("tap", *self.selector(self.read(), into), "--hold=1")
@@ -725,11 +811,19 @@ class Session:
                 sleep(0.3)
         raise Blocked("붙여넣기 메뉴가 뜨지 않음")
 
-    def page(self, direction: str, inside: str | None) -> list[dict]:
-        """direction은 보려는 내용의 방향. AXe의 scroll-up은 손가락을 위로 밀어 아래 내용을 보인다."""
+    def page(self, direction: str, inside: str | None, els: list[dict]) -> list[dict]:
+        """direction은 보려는 내용의 방향. AXe의 scroll-up은 손가락을 위로 밀어 아래 내용을 보인다.
+        AXe의 거리는 화면 전체에 대한 비율이라, 화면보다 작은 목록이면 그만큼 줄인다."""
         finger = {"down": "up", "up": "down", "right": "left", "left": "right"}[direction]
-        self.axe("gesture", f"scroll-{finger}", *([f"--inside-id={inside}"] if inside else []), "--distance", "0.5")
+        self.axe("gesture", f"scroll-{finger}", *([f"--inside-id={inside}"] if inside else []), "--distance", f"{self.stride(direction, inside, els):.2f}")
         return self.settle(0.5, 5)
+
+    @staticmethod
+    def stride(direction: str, inside: str | None, els: list[dict]) -> float:
+        i = 3 if direction in ("down", "up") else 2
+        full = next((e["frame"][i] for e in els if e["type"] == "Application"), 0)
+        part = next((e["frame"][i] for e in els if inside and e["id"] == inside), 0)
+        return max(0.05, 0.5 * min(1, part / full)) if full and part else 0.5
 
     def scroll(self, v: dict) -> None:
         direction, inside = v.get("direction", "down"), v.get("inside")
@@ -737,7 +831,7 @@ class Session:
         for _ in range(MAX_PAGES):
             if "to" in v and any(self.visible(e, cur) for e in find(cur, v["to"])):
                 return
-            nxt = self.page(direction, inside)
+            nxt = self.page(direction, inside, cur)
             if dr._look(nxt) == dr._look(cur):
                 if "to_end" in v:
                     return
@@ -798,8 +892,9 @@ class Session:
 
     # 확인
 
-    def scan(self, claim: dict) -> tuple[list[list[dict]], bool]:
-        """맨 위로 올린 뒤 끝까지 내리면서 매번 읽는다. 화면 밖 항목은 목록에 거의 나오지 않기 때문이다."""
+    def scan(self, claim: dict) -> dict:
+        """맨 위로 올린 뒤 끝까지 내리면서 매번 읽는다. 화면 밖 항목은 목록에 거의 나오지 않기 때문이다.
+        moved는 밀었을 때 내용이 움직였는지, spill은 화면 아래에 요소가 더 있는지다."""
         on, inside = claim["on_screen"], claim.get("scroll_inside")
 
         def keep(els):
@@ -807,19 +902,43 @@ class Session:
                 raise Blocked(f"내리는 동안 {show(on)}이(가) 사라짐 — on_screen은 스크롤해도 남는 요소로 적거나, 스크롤이 없는 화면이면 scan: false")
             return els
 
-        first = keep(self.settle())
-        pages = [first]
+        pages = [keep(self.settle())]
+        got = {"pages": pages, "top": 0, "ended": True, "why": "", "moved": False, "spill": False}
         if not scans(claim):
-            return pages, True
+            return got
         for direction in ("up", "down"):
+            got["top"], sure = len(pages) - 1, direction == "up"
             for _ in range(MAX_PAGES):
-                cur = keep(self.page(direction, inside))
+                cur = keep(self.page(direction, inside, pages[-1]))
                 if dr._look(cur) == dr._look(pages[-1]):
-                    break
+                    if sure:
+                        break
+                    sure = True  # 다음 쪽을 늦게 불러오는 목록일 수 있어 끝에서 한 번 더 밀어 본다
+                    sleep(1)
+                    continue
+                by = shift(pages[-1], cur)
+                got["moved"] = got["moved"] or by is not None
                 pages.append(cur)
+                if direction == "down":
+                    sure = False
+                    if by is None:
+                        got.update(ended=False, why="한 번에 너무 많이 넘어가 건너뛴 곳이 있을 수 있음")
+                        return got
             else:
-                return pages, False
-        return pages, True
+                got.update(ended=False, why="끝까지 내리지 못함")
+                return got
+        app = next((e["frame"] for e in pages[-1] if e["type"] == "Application"), [0, 0, 0, 0])
+        got["spill"] = any(e["frame"][1] + e["frame"][3] / 2 > app[3] for e in pages[-1])
+        return got
+
+
+def trust_end(claim: dict, visits: list[dict]) -> None:
+    """밀어도 그대로면 '다 보았다'인지 '미는 자리가 목록이 아니다'인지 알 수 없다. 같은 조작으로 돈 다른 화면이
+    움직였고 화면 아래에 남은 요소가 없을 때만 다 본 것으로 친다(수정 뒤 목록이 짧아진 경우)."""
+    works = any(v.get("moved") for v in visits)
+    for v in visits:
+        if v["state"] == "done" and scans(claim) and v["ended"] and not v["moved"] and (not works or v["spill"]):
+            v.update(ended=False, why="밀어도 화면이 움직이지 않음 — 스크롤이 없는 화면이면 scan: false, 일부만 스크롤되면 scroll_inside")
 
 
 def scans(claim: dict) -> bool:
@@ -829,12 +948,66 @@ def scans(claim: dict) -> bool:
 
 
 def subprocess_input(cmd: list[str], text: str) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=30)
+    try:
+        return subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as e:
+        raise Blocked(f"시간 초과: {' '.join(cmd[1:3])}") from e
+
+
+# Mac 클립보드의 모든 항목·형식을 글로 옮겼다가 되돌린다. 내용은 이 프로세스의 메모리에만 두고 파일이나 로그에 적지 않는다
+CLIP_SAVE = """ObjC.import("AppKit");
+const out = [], items = $.NSPasteboard.generalPasteboard.pasteboardItems;
+for (let i = 0; i < items.count; i++) {
+  const it = items.objectAtIndex(i), rec = [];
+  for (let j = 0; j < it.types.count; j++) {
+    const t = it.types.objectAtIndex(j), d = it.dataForType(t);
+    if (!d.isNil()) rec.push([t.js, d.base64EncodedStringWithOptions(0).js]);
+  }
+  out.push(rec);
+}
+JSON.stringify(out)"""
+CLIP_RESTORE = """ObjC.import("AppKit");
+const raw = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+const arg = JSON.parse($.NSString.alloc.initWithDataEncoding(raw, $.NSUTF8StringEncoding).js);
+const pb = $.NSPasteboard.generalPasteboard;
+let same = false;
+for (let i = 0; i < 15 && !same; i++) {
+  same = pb.stringForType("public.utf8-plain-text").js === arg.text;
+  if (!same) $.NSThread.sleepForTimeInterval(0.2);
+}
+if (same) {
+  const list = $.NSMutableArray.array;
+  for (const rec of arg.items) {
+    const it = $.NSPasteboardItem.alloc.init;
+    for (const [t, b] of rec) it.setDataForType($.NSData.alloc.initWithBase64EncodedStringOptions(b, 0), t);
+    list.addObject(it);
+  }
+  pb.clearContents;
+  if (list.count) pb.writeObjects(list);
+}
+'ok'"""
+
+
+def clip_save() -> list:
+    cp = subprocess_input(["osascript", "-l", "JavaScript", "-e", CLIP_SAVE], "")
+    try:
+        return json.loads(cp.stdout)
+    except ValueError as e:
+        raise Blocked("Mac 클립보드를 보관하지 못해 붙여넣지 않음") from e
+
+
+def clip_restore(items: list, text: str) -> bool:
+    """Mac 클립보드가 우리가 넣은 글자일 때만 되돌린다. 그사이 사용자가 새로 복사했으면 그대로 둔다."""
+    try:
+        cp = subprocess_input(["osascript", "-l", "JavaScript", "-e", CLIP_RESTORE], json.dumps({"items": items, "text": text}))
+    except Blocked:
+        return False
+    return cp.stdout.strip() == "ok"
 
 
 def visit(s: Session, claim: dict) -> dict:
     """앱을 새로 깔고 조작한 뒤 화면을 읽는다. 결과는 사실만 적고 판정은 verdict가 한다."""
-    seen = {"state": "done", "step": 0, "reason": "", "pages": [], "ended": True, "shot": ""}
+    seen = {"state": "done", "step": 0, "reason": "", "pages": [], "top": 0, "ended": True, "why": "", "moved": False, "spill": False, "shot": ""}
     watch_at = crash_at(claim) if crash_claim(claim) else None
     step = 0
     try:
@@ -852,9 +1025,9 @@ def visit(s: Session, claim: dict) -> dict:
         s.wait_for(claim["on_screen"])
         s.settle()
         seen["shot"] = s.shot("final")
-        seen["pages"], seen["ended"] = s.scan(claim)
+        seen.update(s.scan(claim))
         s.watch(0)
-        write_json(s.folder / "elements.json", {"ended": seen["ended"], "pages": seen["pages"]})
+        write_json(s.folder / "elements.json", {k: seen[k] for k in ("ended", "why", "top", "pages")})
     except Crashed:
         seen.update(state="crashed", reason="앱이 꺼짐")
     except Frozen:
@@ -878,7 +1051,7 @@ def measure(claim: dict, side: str, n: int, seen: dict) -> dict:
                 if "look" in c:
                     res[name].append({"look": c["look"], "key": f"{claim['id']}/{side}/{n}/{name}/{i}", "value": None, "pending": True})
                 else:
-                    v, detail = judge(c, seen["pages"], seen["ended"])
+                    v, detail = judge(c, seen["pages"], seen["ended"], seen["top"], seen["why"])
                     res[name].append({"check": c, "value": v, "detail": detail})
     return res
 
@@ -933,16 +1106,20 @@ def run_all(run: Path, mode: str) -> dict:
         groups.setdefault(visit_key(c), []).append(c)
     unreadable = 0
     for claims in groups.values():
+        visits = []
         for n in range(1, REPEAT + 1):
             for side in sides:
                 seen = visit(session(run, udid, side, sc, run / "runs" / claims[0]["id"] / f"{side}-{n}"), claims[0])
                 unreadable = unreadable + 1 if seen.get("unreadable") else 0
                 if unreadable >= 2:
                     raise DRError(f"시뮬레이터 화면을 두 번 잇달아 읽지 못해 멈춤 — `finish` 뒤 다시 `begin`: {seen['reason']}")
-                for c in claims:
-                    res = measure(c, side, n, seen)
-                    out["attempts"].append(res)
-                    print(f"{c['id']} {SIDE_KO[side]} {n}/{REPEAT}: {describe(res)}", flush=True)
+                visits.append((side, n, seen))
+        trust_end(claims[0], [v for _, _, v in visits])
+        for c in claims:
+            for side, n, seen in visits:
+                res = measure(c, side, n, seen)
+                out["attempts"].append(res)
+                print(f"{c['id']} {SIDE_KO[side]} {n}/{REPEAT}: {describe(res)}", flush=True)
     if scenario_hash(load_scenario(run)) != out["scenario"]:
         raise DRError("돌리는 동안 시나리오가 바뀌었습니다 — 다시 `run`")
     write_json(run / "results.json", out)
@@ -1068,16 +1245,20 @@ def verdict(run: Path) -> tuple[str, str]:
         rows.append(f"| {c['id']} | {c['text'].replace('|', '/')} | {outcome_ko(c, got['before']) if 'before' in got else '-'} "
                     f"| {outcome_ko(c, got['after'])} | {MARK[level]} {text} |")
     total = overall(levels)
-    head = {OK: "✅ 모두 확인됨", WARN: "⚠️ 확인하지 못한 것이 있음", FAIL: "❌ 고쳐지지 않았거나 깨진 것이 있음"}[total]
-    lines = [f"**결과: {head}**", "", "| 항목 | 확인한 내용 | 수정 전 | 수정 후 | 판정 |", "|---|---|---|---|---|", *rows, ""]
-    code = read_json(run / "code.json")
-    if code:
+    code, built, note = read_json(run / "code.json"), read_json(run / "apps.json", {})["after"].get("code"), []
+    if not code or not built:
+        note = ["> 참고: 앱을 빌드한 코드의 기록이 없어, 지금 코드의 결과인지는 확인하지 않았습니다.", ""]
+    else:
         try:
-            changed = code_hash(code["repo"]) != code["code"]
-        except DRError:
+            changed = code_hash(code["repo"]) != built
+        except (DRError, OSError):
             changed = True
         if changed:
-            lines += ["> ⚠️ **확인한 코드와 다름:** 빌드를 시작한 뒤 작업 폴더가 바뀌었습니다. 이 결과는 지금 코드의 결과가 아닙니다.", ""]
+            total = overall([total, WARN])
+            note = ["> ⚠️ **확인한 코드와 다름:** 빌드를 시작한 뒤 작업 폴더가 바뀌었습니다. 이 결과는 지금 코드의 결과가 아닙니다.", ""]
+    head = {OK: "✅ 모두 확인됨", WARN: "⚠️ 확인하지 못한 것이 있음", FAIL: "❌ 고쳐지지 않았거나 깨진 것이 있음"}[total]
+    lines = [f"**결과: {head}**", "", "| 항목 | 확인한 내용 | 수정 전 | 수정 후 | 판정 |", "|---|---|---|---|---|", *rows, ""]
+    lines += note
     lines += ["### 실행 기록", "", *details, "", f"시나리오: `{run / 'scenario.json'}`"]
     text = "\n".join(lines)
     (run / "report.md").write_text(text + "\n")
@@ -1092,12 +1273,16 @@ def finish(run: Path) -> list[str]:
         problems += [p for p in dr.state_restore(run) if not p.startswith("경고:")]
     code = read_json(run / "code.json", {})
     src = run / "before-src"
-    if src.exists():
-        if code.get("repo"):
-            dr.run_cmd(["git", "-C", code["repo"], "worktree", "remove", "--force", "--force", str(src)], check=False)
+    if code.get("before_src"):
+        remove = ["git", "-C", code["repo"], "worktree", "remove", "--force", "--force", str(src)]
+        dr.run_cmd(remove, check=False, timeout=600)
+        if src.exists():
+            shutil.rmtree(src, ignore_errors=True)
+            dr.run_cmd(remove, check=False)  # 폴더가 없어도 등록을 지운다. prune은 사용자의 다른 worktree까지 지워 쓰지 않는다
+        if f"worktree {src}" in git(code["repo"], "worktree", "list", "--porcelain", check=False).splitlines():
+            problems.append(f"worktree 등록이 남음: {src}")
+    else:
         shutil.rmtree(src, ignore_errors=True)
-        if code.get("repo"):
-            dr.run_cmd(["git", "-C", code["repo"], "worktree", "prune"], check=False)
     shutil.rmtree(run / "build", ignore_errors=True)
     problems += [f"지우지 못함: {p}" for p in (src, run / "build") if p.exists()]
     return problems
@@ -1121,76 +1306,83 @@ def main(argv: list[str]) -> int:
         extra = set(opts) - ALLOWED.get(cmd, set())
         if extra:
             raise DRError(f"{cmd}: 모르는 옵션 --{', --'.join(sorted(extra))}", 2)
-        run = dr._run_path(pos[0]) if pos and cmd not in ("sim", "rundir") else None
-        n = len(pos)
-        if cmd == "check" and n == 0:
-            dr.simctl("help")
-            print(f"axe {dr.axe_require()}")
-        elif cmd == "sim" and pos == ["ensure"]:
-            udid, made = sim_ensure(opts.get("device"))
-            rec = own_sims()[udid]
-            print(f"{'새로 만듦' if made else '있던 것을 씀'}: {SIM_NAME} ({rec['type']}, iOS {rec['runtime']})", file=sys.stderr)
-            print(udid)
-        elif cmd == "sim" and pos == ["delete"]:
-            print("지움: " + (", ".join(sim_delete()) or "없음"))
-        elif cmd == "rundir" and n == 1:
-            for r in dr.cleanup(root=root()):
-                print(f"보관 기간이 지나 지움: {r}", file=sys.stderr)
-            print(dr.make_rundir(pos[0], root(), ("apps", "runs")))
-        elif cmd == "begin" and n == 2:
-            begin(run, pos[1])
-            print("기기를 잡고 켰음")
-        elif cmd == "code" and n == 1:
-            print(json.dumps(code_begin(run, opts.get("repo", "."), opts.get("base"), "new" in opts), ensure_ascii=False, indent=2))
-        elif cmd == "app" and n == 3 and pos[1] in SIDES:
-            print(json.dumps(app_add(run, pos[1], Path(pos[2])), ensure_ascii=False))
-        elif cmd == "from" and n == 2:
-            print("옮김: " + ", ".join(carry_over(run, dr._run_path(pos[1]))))
-        elif cmd == "open" and n == 2 and pos[1] in SIDES:
-            sc = read_json(run / "scenario.json", {}) or {}
-            s = session(run, run_udid(run), pos[1], sc, run / "try" / "open")
-            s.reset()
-            s.start()
-            s.settle()
-            print(f"띄움 — 화면은 `design_review.py ui list {run} {s.udid}`로 봅니다")
-        elif cmd == "scenario" and n == 1:
-            print(f"형식 맞음: 항목 {len(load_scenario(run)['claims'])}개")
-        elif cmd == "try" and n == 1:
-            udid, sc, side = run_udid(run), load_scenario(run), opts.get("side", "after")
-            claims = [c for c in sc["claims"] if opts.get("claim") in (None, c["id"])]
-            if side not in SIDES or not claims:
-                raise DRError("--side는 before나 after, --claim은 시나리오의 항목 ID입니다", 2)
-            for c in claims:
-                folder = run / "try" / f"{c['id']}-{side}"
-                shutil.rmtree(folder, ignore_errors=True)
-                res = measure(c, side, 1, visit(session(run, udid, side, sc, folder), c))
-                print(f"{c['id']} {SIDE_KO[side]} (시험): {describe(res)}" + "".join(f" · 참고: {x}" for x in res["notes"]) + f"\n  {folder}")
-        elif cmd == "run" and n == 1:
-            if {"new", "no-before"} <= set(opts):
-                raise DRError("--new와 --no-before는 함께 쓰지 않습니다", 2)
-            data = run_all(run, "new" if "new" in opts else "no-before" if "no-before" in opts else "fix")
-            for a in data["attempts"]:
-                for x in a["symptom"] + a["expected"]:
-                    if x.get("pending"):
-                        print(f"눈으로 판단: {x['key']} — {x['look']} — {a['shot']}")
-        elif cmd == "look" and n >= 4:
-            set_look(run, pos[1], pos[2], " ".join(pos[3:]))
-            print("적음")
-        elif cmd == "verdict" and n == 1:
-            total, text = verdict(run)
-            print(text)
-            return {OK: 0, FAIL: 1, WARN: 3}[total]
-        elif cmd == "finish" and n == 1:
-            problems = finish(run)
-            for p in problems:
-                print(p, file=sys.stderr)
-            print("정리함" if not problems else "일부 정리하지 못함")
-            return 1 if problems else 0
-        else:
-            raise DRError("인자가 맞지 않습니다 — --help를 보세요", 2)
+        run = run_path(pos[0]) if pos and cmd not in ("sim", "rundir") else None
+        with only_one(run) if run else contextlib.nullcontext():
+            return dispatch(cmd, pos, opts, run)
     except DRError as e:
         print(f"오류: {e}", file=sys.stderr)
         return e.code
+
+
+def dispatch(cmd: str, pos: list[str], opts: dict, run: Path | None) -> int:
+    n = len(pos)
+    if cmd == "check" and n == 0:
+        dr.simctl("help")
+        print(f"axe {dr.axe_require()}")
+    elif cmd == "sim" and pos == ["ensure"]:
+        udid, made = sim_ensure(opts.get("device"))
+        rec = own_sims()[udid]
+        print(f"{'새로 만듦' if made else '있던 것을 씀'}: {SIM_NAME} ({rec['type']}, iOS {rec['runtime']})", file=sys.stderr)
+        print(udid)
+    elif cmd == "sim" and pos == ["delete"]:
+        print("지움: " + (", ".join(sim_delete()) or "없음"))
+    elif cmd == "rundir" and n == 1:
+        for r in dr.cleanup(root=root()):
+            print(f"보관 기간이 지나 지움: {r}", file=sys.stderr)
+        print(dr.make_rundir(pos[0], root(), ("apps", "runs")))
+    elif cmd == "begin" and n == 2:
+        begin(run, pos[1])
+        print("기기를 잡고 켰음")
+    elif cmd == "code" and n == 1:
+        print(json.dumps(code_begin(run, opts.get("repo", "."), opts.get("base"), "new" in opts), ensure_ascii=False, indent=2))
+    elif cmd == "app" and n == 3 and pos[1] in SIDES:
+        print(json.dumps(app_add(run, pos[1], Path(pos[2])), ensure_ascii=False))
+    elif cmd == "from" and n == 2:
+        print("옮김: " + ", ".join(carry_over(run, run_path(pos[1]))))
+    elif cmd == "open" and n == 2 and pos[1] in SIDES:
+        sc = read_json(run / "scenario.json", {}) or {}
+        s = session(run, run_udid(run), pos[1], sc, run / "try" / "open")
+        s.reset()
+        s.start()
+        s.settle()
+        print(f"띄움 — 화면은 `design_review.py ui list {run} {s.udid}`로 봅니다")
+    elif cmd == "scenario" and n == 1:
+        print(f"형식 맞음: 항목 {len(load_scenario(run)['claims'])}개")
+    elif cmd == "try" and n == 1:
+        udid, sc, side = run_udid(run), load_scenario(run), opts.get("side", "after")
+        claims = [c for c in sc["claims"] if opts.get("claim") in (None, c["id"])]
+        if side not in SIDES or not claims:
+            raise DRError("--side는 before나 after, --claim은 시나리오의 항목 ID입니다", 2)
+        for c in claims:
+            folder = run / "try" / f"{c['id']}-{side}"
+            shutil.rmtree(folder, ignore_errors=True)
+            seen = visit(session(run, udid, side, sc, folder), c)
+            trust_end(c, [seen])
+            res = measure(c, side, 1, seen)
+            print(f"{c['id']} {SIDE_KO[side]} (시험): {describe(res)}" + "".join(f" · 참고: {x}" for x in res["notes"]) + f"\n  {folder}")
+    elif cmd == "run" and n == 1:
+        if {"new", "no-before"} <= set(opts):
+            raise DRError("--new와 --no-before는 함께 쓰지 않습니다", 2)
+        data = run_all(run, "new" if "new" in opts else "no-before" if "no-before" in opts else "fix")
+        for a in data["attempts"]:
+            for x in a["symptom"] + a["expected"]:
+                if x.get("pending"):
+                    print(f"눈으로 판단: {x['key']} — {x['look']} — {a['shot']}")
+    elif cmd == "look" and n >= 4:
+        set_look(run, pos[1], pos[2], " ".join(pos[3:]))
+        print("적음")
+    elif cmd == "verdict" and n == 1:
+        total, text = verdict(run)
+        print(text)
+        return {OK: 0, FAIL: 1, WARN: 3}[total]
+    elif cmd == "finish" and n == 1:
+        problems = finish(run)
+        for p in problems:
+            print(p, file=sys.stderr)
+        print("정리함" if not problems else "일부 정리하지 못함")
+        return 1 if problems else 0
+    else:
+        raise DRError("인자가 맞지 않습니다 — --help를 보세요", 2)
     return 0
 
 

@@ -24,7 +24,7 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion
 
 한국어로 응답한다. 단계마다 결과를 한 줄로 보고하며 진행한다.
 
-`V`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/verify-fix/scripts/verify_fix.py`, `S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`다. `<RUN>`은 `V rundir`가 출력한 실행 폴더, `<UDID>`는 `V sim ensure`가 출력한 기기다 — 셸 변수는 호출 사이에 이어지지 않으므로 출력된 값을 그대로 적는다. `V`의 종료 코드: 0 성공 · 1 실패 · 2 인자·시나리오 오류 · 3 확인 못 한 것이 있음(`verdict`) · 4 기기 없음 · 5 쓸 수 있는 AXe 없음 · 6 다른 실행이 기기를 쓰는 중.
+`V`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/verify-fix/scripts/verify_fix.py`, `S`는 `python3 ${CLAUDE_PLUGIN_ROOT}/skills/design-review/scripts/design_review.py`다. `<RUN>`은 `V rundir`가 출력한 실행 폴더, `<UDID>`는 `V sim ensure`가 출력한 기기다 — 셸 변수는 호출 사이에 이어지지 않으므로 출력된 값을 그대로 적는다. `V`의 종료 코드: 0 성공 · 1 실패 · 2 인자·시나리오 오류 · 3 확인 못 한 것이 있음(`verdict`) · 4 기기 없음 · 5 쓸 수 있는 AXe 없음 · 6 다른 실행이 기기를 쓰는 중이거나 같은 `<RUN>`으로 다른 명령이 도는 중.
 
 ## 입력 인자
 
@@ -79,6 +79,7 @@ Example: /workflow:verify-fix 12
 - **작업 폴더를 바꾸지 않는다.** 브랜치 전환·stash·커밋을 하지 않는다. 수정 전 코드는 `V code`가 worktree로 꺼낸다. 확인하는 도중 코드를 고치지 않는다 — 실패가 나오면 보고하고 끝낸다.
 - **스크린샷을 밖으로 보내지 않는다.** PR·이슈에 올리거나 커밋하지 않는다.
 - **판정을 바꾸지 않는다.** `V verdict`의 말을 그대로 옮긴다. "확인 못 함"·"재현 안 됨"을 통과로 말하지 않는다.
+- **한글 등을 넣는 시나리오면 1단계 확인 때 알린다:** 붙여넣는 몇 초 동안 Mac 클립보드가 시험 글자로 바뀌었다가 되돌아온다. 그 순간 강제로 멈추면 되돌리지 못한다.
 - **끝날 때와 중단될 때 모두 `V finish <RUN>`을 부른다**(기기를 놓고 worktree·빌드 폴더를 지운다).
 - 도구를 설치하거나 권한을 켜지 않는다. 필요하면 방법만 알린다.
 
@@ -110,7 +111,7 @@ Example: /workflow:verify-fix 12
 
 ## 2단계: 빌드
 
-1. `V code <RUN> [--base=<커밋>]` — 수정 전 코드를 `<RUN>/before-src`에 꺼내고 지금 코드를 기록한다. `--new`면 `--new`를 붙인다(꺼내지 않는다). 바뀐 것이 없다고 하면 `--base`를 확인하고 멈춘다.
+1. 작업 폴더에 생성 단계(`tuist generate` 등)가 필요하면 **먼저** 끝낸다 — `V code` 뒤에 작업 폴더가 바뀌면 판정이 ⚠️로 내려간다. `V code <RUN> [--base=<커밋>]` — 수정 전 코드를 `<RUN>/before-src`에 꺼내고 지금 코드를 기록한다. `--new`면 `--new`를 붙인다(꺼내지 않는다). 바뀐 것이 없다고 하면 `--base`를 확인하고 멈춘다.
 2. 양쪽을 **같은 방법·같은 설정**으로 빌드한다. 수정 전은 `<RUN>/before-src`에서, 수정 후는 작업 폴더에서. 빌드 폴더를 따로 준다:
    ```bash
    xcodebuild -workspace <W> -scheme <S> -configuration Debug -sdk iphonesimulator \
@@ -127,7 +128,7 @@ Example: /workflow:verify-fix 12
 1. `V sim ensure [--device=<기종>]` → `<UDID>`. `V begin <RUN> <UDID>`(기기를 잡고 켠다). 종료 코드 6이면 다른 실행이 쓰는 중이니 알리고 멈춘다.
 2. **수정 후 앱을 살펴본다:** `V open <RUN> after`로 새로 깔고 띄운 뒤 `S ui list <RUN> <UDID> [--all]`로 요소의 종류·이름·식별자를 보고, `S ui tap`·`S ui scroll`로 확인할 화면까지 가 본다.
 3. `<RUN>/scenario.json`을 쓴다(형식은 아래). `V scenario <RUN>`으로 형식을 검사한다.
-4. **수정 전 앱에서도 한 번 본다:** `V try <RUN>`(수정 후)과 `V try <RUN> --side=before`로 항목마다 확인할 화면까지 가는지 본다. 길이 막히면 시나리오를 고친다.
+4. **한 번씩 돌려 본다:** `V try <RUN>`(수정 후), 수정 전 앱이 있으면 `V try <RUN> --side=before`도 돌려 항목마다 확인할 화면까지 가는지 본다. 길이 막히거나 "밀어도 화면이 움직이지 않음"이 나오면 시나리오를 고친다.
 
 > **시나리오를 고치는 이유는 "길이 막혀서"뿐이다.** 증상·기대를 결과에 맞춰 바꾸지 않는다. `try`에서 수정 후가 기대와 다르면 그것이 결과다 — 고치지 말고 4단계로 간다. 1단계에서 확인받은 문장과 다른 것을 재게 되면 다시 확인받는다.
 
@@ -160,7 +161,7 @@ Example: /workflow:verify-fix 12
 | 조작 | 뜻 |
 |---|---|
 | `{"tap": <요소>, "expect": <요소>}` | 누르고 `expect`가 보일 때까지 기다린다. `expect`는 누르기 전에 없던 것이어야 한다. 화면이 옮겨 가는 탭에는 늘 붙인다 |
-| `{"type": {"text": "홍길동", "into": <입력칸>}}` | 넣고 값을 다시 읽어 확인한다. 한글·이모지는 붙여넣기로 넣는다 |
+| `{"type": {"text": "홍길동", "into": <입력칸>}}` | 넣고 값을 다시 읽어 확인한다. 한글·이모지는 붙여넣기로 넣는다(그동안 Mac 클립보드가 잠깐 바뀌었다가 돌아온다) |
 | `{"scroll": {"to": <요소>}}` · `{"scroll": {"to_end": true}}` | `direction`은 보려는 쪽(기본 `down`), `inside`는 스크롤할 목록의 식별자 |
 | `{"openurl": "myapp://…"}` | 딥 링크 |
 | `{"relaunch": true}` | 홈으로 보낸 뒤 껐다 켠다(데이터는 남는다) |
@@ -177,14 +178,14 @@ Example: /workflow:verify-fix 12
 - **주변 동작**은 `"kind": "around"`를 붙이고 `symptom`을 적지 않는다. 조작이 C1과 똑같으면 한 번 돈 화면을 함께 쓰므로 빠르다.
 - **`absent`를 잴 때는 목록이 다 뜬 것을 먼저 확인한다** — 다른 항목을 `wait`한다. 아직 불러오는 중이면 "없음"으로 통과한다.
 - **양쪽 앱에 다 있는 이름·식별자만 쓴다.** 이번에 새로 붙인 식별자로 찾으면 수정 전에서는 길이 막힌다.
-- **스크롤이 없는 화면이나 아래로 밀면 닫히는 시트**에는 `"scan": false`를 적는다(지금 화면만 본다). 화면의 일부만 스크롤되면 `"scroll_inside": "<식별자>"`.
+- **스크롤이 없는 화면이나 아래로 밀면 닫히는 시트**에는 `"scan": false`를 **꼭** 적는다(지금 화면만 본다). 적지 않았는데 밀어도 움직이지 않으면, 미는 자리가 목록이 아닌 것과 구별할 수 없어 "없음"을 확인 못 함으로 둔다. 화면의 일부만 스크롤되면 `"scroll_inside": "<식별자>"`.
 - 정해진 시간만큼 기다리는 조작은 없다. `wait`나 `expect`를 쓴다.
 
 ## 4단계: 실행
 
 1. `V run <RUN>`(새 기능이면 `--new`, 수정 전 빌드가 없으면 `--no-before`). 항목마다 수정 전·후를 두 번씩, 매번 앱을 새로 깔고 돈다. 한 번에 10~40초이므로 **백그라운드로** 돌린다.
 2. `눈으로 판단:` 줄이 나오면 스크린샷을 `Read`로 열어 보고 `V look <RUN> <키> <yes|no|unsure> <본 것>`으로 적는다. 분명하지 않으면 `unsure`.
-3. `V verdict <RUN>` — 판정표를 출력하고 `<RUN>/report.md`에 쓴다.
+3. `V verdict <RUN>` — 판정표를 출력하고 `<RUN>/report.md`에 쓴다. "확인한 코드와 다름"이 나오면 지금 코드의 결과가 아니니 그 사실을 보고하고, 다시 확인하려면 `V finish` 뒤 0단계부터(`--from=<RUN>`) 한다.
 4. **"확인 못 함"이면** 사유와 `stopped.png`·`final.png`를 보고, 길이 막힌 것이면 시나리오를 고쳐 `V run`부터 **양쪽을 다시** 돌린다(두 번까지). 그래도 안 되면 확인 못 한 것으로 보고한다. ❌는 다시 돌리지 않는다.
 
 | 수정 전 | 수정 후 | 판정 |
