@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-24
+
+### 수정
+- `verify-fix`: **한 화면에 목록이 옆으로 둘 있을 때, 한쪽만 끝까지 보고 다른 쪽에 있는 항목을 "없음"으로 통과시킬 수 있던 문제**를 고쳤습니다. 이제 밀지 않은 긴 목록이 옆에 있으면 "없음"과 개수를 확인 못 함으로 둡니다. 위아래로 나뉜 두 목록은 알아채지 못하므로 시나리오에 모두 적어야 합니다.
+
+### 추가
+- `verify-fix`: 시나리오의 `scroll_inside`에 목록의 식별자를 여러 개 적을 수 있습니다. 적은 목록을 하나씩 끝까지 훑습니다.
+
 ## [4.1.0] - 2026-12-24
 
 ### 추가
@@ -233,7 +241,8 @@
 ### 추가
 - Claude Code 플러그인 마켓플레이스로 첫 배포. `commit`, `create-pr`, `pr-review`, `apply-review`, `pipeline` 커맨드.
 
-[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v4.1.0...HEAD
+[Unreleased]: https://github.com/wnsgur9137/dev-workflow-kit/compare/workflow--v4.1.1...HEAD
+[4.1.1]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.1.1
 [4.1.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.1.0
 [4.0.0]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v4.0.0
 [3.8.5]: https://github.com/wnsgur9137/dev-workflow-kit/releases/tag/workflow--v3.8.5

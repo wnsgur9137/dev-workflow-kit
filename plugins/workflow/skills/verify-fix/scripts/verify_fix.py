@@ -434,6 +434,12 @@ def check_check(c, where: str) -> str:
     return kind
 
 
+def areas(c: dict) -> list:
+    """끝까지 훑을 목록의 식별자들. 적지 않았으면 화면 가운데를 민다(None)."""
+    v = c.get("scroll_inside")
+    return v if isinstance(v, list) else [v]
+
+
 def crash_claim(c: dict) -> bool:
     return any("alive" in x for x in c.get("symptom", []) + c["expected"])
 
@@ -499,6 +505,10 @@ def check_scenario(sc) -> dict:
             raise bad(w, 'crash_at은 "launch"나 steps의 번호(1부터)입니다')
         if "scan" in c and not isinstance(c["scan"], bool):
             raise bad(w, "scan은 true나 false입니다")
+        if "scroll_inside" in c:
+            names = areas(c)
+            if not names or not all(isinstance(x, str) and x for x in names) or len(set(names)) != len(names):
+                raise bad(w, "scroll_inside는 목록의 식별자나 서로 다른 식별자들의 목록입니다")
     return sc
 
 
@@ -595,6 +605,9 @@ def short_list(page: list[dict], moving: list[list[dict]], inside: str | None = 
     app = next((e["frame"] for e in page if e["type"] == "Application"), None)
     if not app or not moving:
         return False
+    box = next((span([e]) for e in page if inside and e["id"] == inside), None)
+    if box:  # 옆 목록의 줄은 이 목록의 길이와 관계없다
+        page = [e for e in page if e["frame"][0] < box[1] and e["frame"][0] + e["frame"][2] > box[0]]
 
     def spot(e):  # 탭의 배지처럼 값만 바뀐 것은 같은 것으로 본다
         return e["type"], e["id"], e["label"], "" if e["id"] or e["label"] else e["value"], round(e["frame"][1])
@@ -612,6 +625,49 @@ def short_list(page: list[dict], moving: list[list[dict]], inside: str | None = 
     floor = min([app[3]] + [e["frame"][1] for e in bars if e["frame"][1] > app[3] * 0.7]
                 + [bottom(e) for e in page if inside and e["id"] == inside])
     return max(map(bottom, rows), default=0) + 60 <= floor
+
+
+def span(els: list[dict]) -> tuple[float, float] | None:
+    """요소들이 차지하는 가로 범위."""
+    return (min(e["frame"][0] for e in els), max(e["frame"][0] + e["frame"][2] for e in els)) if els else None
+
+
+def within(e: dict, spans: list[tuple[float, float]]) -> bool:
+    mid = e["frame"][0] + e["frame"][2] / 2
+    return any(a <= mid <= b for a, b in spans)
+
+
+def moved_span(a: list[dict], b: list[dict], by: float) -> tuple[float, float] | None:
+    """by만큼 함께 움직인 줄들의 가로 범위."""
+    ya, yb = _ys(a), _ys(b)
+    return span([e for e in b if _key(e) in ya and _key(e) in yb and abs(yb[_key(e)] - ya[_key(e)] - by) <= 2])
+
+
+def unseen_list(pages: list[list[dict]], spans: list[tuple[float, float]]) -> str | None:
+    """민 자리(spans)의 옆에 한 번도 움직이지 않은 줄이 화면 아래까지 차 있으면 그 줄 하나의 이름. 아래에 더 있을 수 있는 목록이다.
+    줄이 아래까지 차지 않는 옆 메뉴는 다 보이는 것으로 본다."""
+    app = next((e["frame"] for e in pages[-1] if e["type"] == "Application"), None)
+    if not app or not spans:
+        return None
+    fixed = set.intersection(*map(_spots, pages))
+    side = [e for e in pages[-1] if (_key(e), round(e["frame"][1])) in fixed and e["type"] != "Application" and not within(e, spans)
+            and (e["label"] or e["value"]) and 0 < e["frame"][3] < app[3] / 2]
+    rows: list[list[float]] = []  # 아래에서 위로 이어진 줄들의 [위, 아래]
+    last = None
+    for e in sorted(side, key=lambda e: -(e["frame"][1] + e["frame"][3])):
+        top, bottom = e["frame"][1], e["frame"][1] + e["frame"][3]
+        if not rows:
+            if bottom + 60 <= app[3]:
+                return None
+        elif bottom > rows[-1][0] + 1:  # 같은 줄의 다른 요소
+            rows[-1][0] = min(rows[-1][0], top)
+            continue
+        elif rows[-1][0] - bottom > 60:
+            break
+        rows.append([top, bottom])
+        last = last or e
+    tall = len(rows) >= 2 and rows[0][1] - rows[-1][0] >= app[3] / 2
+    return (last["label"] or last["value"]) if len(rows) >= 3 or tall else None
 
 
 def count_rows(t, pages: list[list[dict]]) -> int | None:
@@ -632,7 +688,19 @@ def count_rows(t, pages: list[list[dict]]) -> int | None:
     return len({k for h in hits for k in h})
 
 
-def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: str = "끝까지 내리지 못함") -> tuple[bool | None, str]:
+def count_in(t, parts: list[dict]) -> int | None:
+    """목록마다 세어 더한다. 목록이 여럿이면 저마다 자기 자리에 있는 것만 세고, 어느 목록에도 들지 않는 것이 있으면 None."""
+    if len(parts) == 1:
+        return count_rows(t, parts[0]["pages"][parts[0]["top"]:])
+    spans = [p["span"] for p in parts]
+    if any(not within(e, spans) for p in parts for els in p["pages"] for e in find(els, t)):
+        return None
+    got = [count_rows(t, [[e for e in els if e["type"] == "Application" or within(e, [p["span"]])] for els in p["pages"][p["top"]:]]) for p in parts]
+    return None if None in got else sum(got)
+
+
+def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: str = "끝까지 내리지 못함",
+          parts: list[dict] | None = None) -> tuple[bool | None, str]:
     """확인 하나를 본 화면들로 잰다. pages[top:]가 맨 위부터 끝까지다. None은 알 수 없음(why는 그 까닭)."""
     kind = next(k for k in check if k in CHECK_KINDS)
     if kind == "alive":
@@ -651,7 +719,7 @@ def judge(check: dict, pages: list[list[dict]], ended: bool, top: int = 0, why: 
     if kind == "count":
         if not ended:
             return None, why
-        n = count_rows(t, pages[top:])
+        n = count_in(t, parts or [{"pages": pages, "top": top}])
         if n is None:
             return None, "이름이 같은 요소가 여러 곳에 있어 셀 수 없음"
         return n == check["equals"], f"{n}개"
@@ -953,8 +1021,13 @@ class Session:
     # 확인
 
     def scan(self, claim: dict) -> dict:
+        """목록마다 끝까지 훑고 본 화면을 모은다."""
+        parts = [self.scan_one(claim, inside) for inside in (areas(claim) if scans(claim) else [None])]
+        return {"parts": parts, **sum_up(parts)}
+
+    def scan_one(self, claim: dict, inside: str | None) -> dict:
         """맨 위로 올린 뒤 끝까지 내리면서 매번 읽는다. 화면 밖 항목은 목록에 거의 나오지 않기 때문이다."""
-        on, inside = claim["on_screen"], claim.get("scroll_inside")
+        on = claim["on_screen"]
 
         def keep(els):
             if not find(els, on):
@@ -962,7 +1035,8 @@ class Session:
             return els
 
         pages = [keep(self.settle())]
-        got = {"pages": pages, "top": 0, "ended": True, "why": "", "moved": False}
+        got = {"inside": inside, "pages": pages, "top": 0, "ended": True, "why": "", "moved": False,
+               "span": next((span([e]) for e in pages[0] if inside and e["id"] == inside), None)}
         if not scans(claim):
             return got
 
@@ -986,6 +1060,9 @@ class Session:
                 pages.append(cur)
                 if by is not None:
                     moved = True
+                    if not inside:
+                        s = moved_span(pages[-2], cur, by)
+                        got["span"] = (min(s[0], got["span"][0]), max(s[1], got["span"][1])) if s and got["span"] else s or got["span"]
                     if once:
                         return True, ""
                 elif not still and direction == "down":
@@ -1009,12 +1086,31 @@ class Session:
         return stop(why) if why else got
 
 
+def sum_up(parts: list[dict]) -> dict:
+    """목록들을 훑은 결과를 하나로. 하나라도 다 보지 못했으면 다 보지 못한 것이다."""
+    return {"pages": [p for x in parts for p in x["pages"]], "top": parts[0]["top"], "moved": any(x["moved"] for x in parts),
+            "ended": all(x["ended"] for x in parts), "why": next((x["why"] for x in parts if not x["ended"]), "")}
+
+
 def trust_end(claim: dict, visits: list[dict]) -> None:
-    """밀어도 그대로면 '다 보았다'인지 '미는 자리가 목록이 아니다'인지 알 수 없어, 목록이 짧다는 증거가 없으면 모름으로 둔다."""
-    moving = [p for v in visits if v.get("moved") for p in v["pages"]]
-    for v in visits:
-        if v["state"] == "done" and scans(claim) and v["ended"] and not v["moved"] and not short_list(v["pages"][-1], moving, claim.get("scroll_inside")):
-            v.update(ended=False, why="밀어도 화면이 움직이지 않음 — 스크롤이 없는 화면이면 scan: false, 일부만 스크롤되면 scroll_inside")
+    """'다 보았다'를 믿을 수 있는지 다시 본다. 밀어도 그대로면 '다 보았다'인지 '미는 자리가 목록이 아니다'인지 알 수 없어, 목록이 짧다는
+    증거가 없으면 모름으로 둔다. 움직인 목록의 옆에 밀지 않은 긴 목록이 있어도 모름이다."""
+    if not scans(claim):
+        return
+    done = [v for v in visits if v["state"] == "done"]
+    for i, inside in enumerate(areas(claim)):
+        same = [v["parts"][i] for v in done]
+        moving = [p for x in same if x["moved"] for p in x["pages"]]
+        for x in same:
+            if x["ended"] and not x["moved"] and not short_list(x["pages"][-1], moving, inside):
+                x.update(ended=False, why="밀어도 화면이 움직이지 않음 — 스크롤이 없는 화면이면 scan: false, 일부만 스크롤되면 scroll_inside")
+    everywhere = [x["span"] for v in done for x in v["parts"] if x["span"]]
+    for v in done:
+        spans = [x["span"] for x in v["parts"] if x["span"]] or everywhere
+        v.update(sum_up(v["parts"]))
+        name = unseen_list(v["pages"], spans) if v["ended"] else None
+        if name:
+            v.update(ended=False, why=f"밀지 않은 목록이 옆에 있음('{name}'이(가) 있는 쪽) — scroll_inside에 두 목록의 식별자를 모두 적으세요")
 
 
 def scans(claim: dict) -> bool:
@@ -1133,7 +1229,7 @@ def measure(claim: dict, side: str, n: int, seen: dict) -> dict:
                 if "look" in c:
                     res[name].append({"look": c["look"], "key": f"{claim['id']}/{side}/{n}/{name}/{i}", "value": None, "pending": True})
                 else:
-                    v, detail = judge(c, seen["pages"], seen["ended"], seen["top"], seen["why"])
+                    v, detail = judge(c, seen["pages"], seen["ended"], seen["top"], seen["why"], seen["parts"])
                     res[name].append({"check": c, "value": v, "detail": detail})
     return res
 

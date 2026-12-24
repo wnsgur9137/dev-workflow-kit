@@ -46,8 +46,9 @@ def claim(**kw):
 class FakeApp:
     """화면이 home → list로 가는 앱. rows는 목록 전체, 한 번에 3줄만 보인다."""
 
-    def __init__(self, rows, crash_on=None, hang_on=None, stuck=False):
+    def __init__(self, rows, crash_on=None, hang_on=None, stuck=False, side=None, side_stuck=False):
         self.stuck = stuck  # 스크롤이 막힘
+        self.side, self.side_stuck = side, side_stuck  # 옆에 있는 둘째 목록. --inside-id=side로만 밀린다
         self.rows, self.crash_on, self.hang_on = rows, crash_on, hang_on
 
 
@@ -59,7 +60,7 @@ class FakeDevice:
         self.app = None
         self.up = False
         self.screen = "home"
-        self.pos = 0
+        self.pos = self.side_pos = 0
         self.ignore_taps = False
         self.start = 0        # 목록에 들어갔을 때의 위치
         self.up_works = True
@@ -91,7 +92,7 @@ class FakeDevice:
 
     def run_cmd(self, cmd, timeout=0, check=True):
         if "launch" in cmd:
-            self.up, self.screen, self.pos = True, "home", 0
+            self.up, self.screen, self.pos, self.side_pos = True, "home", 0, 0
             self.hit("launch")
             return subprocess.CompletedProcess(cmd, 0, "b: 42\n", "")
         if cmd[0] == "ps":
@@ -107,6 +108,9 @@ class FakeDevice:
         if a[0] == "tap" and not self.ignore_taps:
             self.screen, self.pos = "list", self.start
             self.hit("open")
+        elif a[0] == "gesture" and "--inside-id=side" in a:
+            by = 0 if self.app.side_stuck else 2 if a[1] == "scroll-up" else -2
+            self.side_pos = max(0, min(len(self.app.side) - 3, self.side_pos + by))
         elif a[0] == "gesture" and self.screen == "list" and not self.app.stuck:
             top = max(0, len(self.app.rows) - 3)
             self.pos = min(top, self.pos + self.stride) if a[1] == "scroll-up" else max(0, self.pos - self.stride * self.up_works)
@@ -121,6 +125,10 @@ class FakeDevice:
             return [APP, el("열기", type="Button")]
         extra = [el("지웠습니다", y=230)] if self.now < self.toast_until else []
         extra += [el("큰 제목", y=60 if self.pos else 90)] if self.title_moves else []
+        if self.app.side is not None:
+            at = lambda e, x: dict(e, frame=[x, *e["frame"][1:]])
+            extra += [dict(el(id="side", type="Group"), frame=[250.0, 90.0, 150.0, 160.0]), dict(el(id="main", type="Group"), frame=[0.0, 90.0, 240.0, 160.0])]
+            extra += [at(el(f"옆 {r}", id=r, y=100 + 50 * i), 260.0) for i, r in enumerate(self.app.side[self.side_pos:self.side_pos + 3])]
         return [APP, el("목록", y=20)] + extra + [el(f"줄 {r}", id=r, y=100 + 50 * i) for i, r in enumerate(self.app.rows[self.pos:self.pos + 3])]
 
 
@@ -339,6 +347,25 @@ class EndToEnd(Base):
     def test_stuck_long_list_is_unknown_even_if_other_side_scrolls(self):
         rc, out, _ = self.verdict(FakeApp(["x", *GOOD]), FakeApp(BUG, stuck=True), [claim()])
         self.assertEqual((rc, "움직이지 않음" in out), (3, True))
+
+    def test_list_beside_the_scrolled_one_must_be_seen_too(self):
+        side = ["s1", "s2", "s3", "s4", "x"]
+        apps = lambda **kw: (FakeApp(["x", *GOOD], side=side[:4]), FakeApp(GOOD, side=side, **kw))
+        for inside in (None, "main"):  # 옆 목록의 맨 아래에 x가 남아 있다
+            rc, out, _ = self.verdict(*apps(), [claim(scroll_inside=inside)])
+            self.assertEqual((rc, "밀지 않은 목록" in out), (3, True), out)
+        both = claim(scroll_inside=["main", "side"])
+        self.assertEqual(self.verdict(*apps(), [both])[0], 1)
+        self.assertEqual(self.verdict(*apps(side_stuck=True), [both])[0], 3)
+        self.assertEqual(self.verdict(FakeApp(["x", *GOOD], side=side[:4]), FakeApp(GOOD, side=side[:4]), [both])[0], 0)
+        # 아래까지 차지 않는 옆 메뉴는 막지 않는다
+        self.assertEqual(self.verdict(FakeApp(["x", *GOOD], side=["m1"]), FakeApp(GOOD, side=["m1"]), [claim()])[0], 0)
+
+    def test_count_adds_up_lists(self):
+        app = FakeApp(["a", "x", "b", "c", "d"], side=["s1", "s2", "s3", "x", "s4"])
+        for n, want in ((2, 0), (1, 1)):
+            c = claim(symptom=None, expected=[{"count": {"id": "x"}, "equals": n}], scroll_inside=["main", "side"])
+            self.assertEqual(self.verdict(app, app, [c], "--new")[0], want)
 
     def test_top_that_cannot_be_reached_is_unknown(self):
         self.dev.start, self.dev.up_works = 2, False
@@ -647,7 +674,7 @@ class Rules(unittest.TestCase):
                        claim(steps=[{"tap": {"id": "a", "label": "b"}}]), claim(steps=[{"tap": "a", "wait": "b"}]), claim(typo=1),
                        claim(expected=[{"value": "a"}]), claim(expected=[{"count": "a", "equals": True}]), claim(expected=[{"alive": False}]),
                        claim(symptom=[{"alive": False}, {"exists": "a"}]), claim(symptom=CLAIM["expected"]), claim(kind="around"), claim(crash_at=5),
-                       claim(expected=[{"absent": "a", "exists": "b"}])):
+                       claim(expected=[{"absent": "a", "exists": "b"}]), claim(scroll_inside=[]), claim(scroll_inside=["a", "a"]), claim(scroll_inside=3)):
             with self.assertRaises(vf.DRError, msg=str(broken)) as e:
                 vf.check_scenario({"claims": [broken]})
             self.assertEqual(e.exception.code, 2)
