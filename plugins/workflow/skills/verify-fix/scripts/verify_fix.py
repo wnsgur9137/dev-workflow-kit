@@ -202,7 +202,7 @@ def begin(run: Path, udid: str) -> None:
             dr.simctl("shutdown", udid, check=False)
         dr.simctl("boot", udid, check=False)
         dr.simctl("bootstatus", udid, "-b", timeout=600)
-        if screen_ready(udid):
+        if screen_ready(udid) and (not is_duo(udid) or hinge_ready(udid)):
             return
     raise DRError("켰지만 화면을 읽지 못합니다 — Mac이 바쁘면 잠시 뒤 다시 하거나, `finish` 뒤 `sim delete`로 새로 만드세요")
 
@@ -218,6 +218,23 @@ def screen_ready(udid: str) -> bool:
             if clock() >= end:
                 return False
             sleep(3)
+
+
+def hinge_ready(udid: str) -> bool:
+    """Duo는 막 켠 뒤 화면 정보를 읽을 수 없을 때 경첩을 움직이면, 펴도 안쪽 화면이 켜지지 않는 채로 남는다(2026-12-24 실측).
+    읽힐 때까지 기다린 뒤 한 번 폈다 닫아 본다. 멈춰 있어도 완전히 닫았다 펴면 풀린다."""
+    end = clock() + 60
+    while dr._axe_active(udid) is None and clock() < end:
+        sleep(1)
+    for _ in range(3):
+        try:
+            for degrees, display in ((180, "primary-1"), (0, "primary")):
+                dr._axe_hinge(udid, degrees, display)
+            return True
+        except DRError:
+            with contextlib.suppress(DRError):
+                dr.axe(udid, "hinge", "set", "0")
+    return False
 
 
 def run_udid(run: Path) -> str:
@@ -846,13 +863,19 @@ class Session:
         """앱을 켜기 전에 시작 자세로 맞춘다. 홈 화면에서 해야 앱이 방향을 고정했어도 돌릴 수 있다."""
         if not self.posture:
             return
-        try:
+        (run / "shots").mkdir(exist_ok=True)  # design_review가 방향을 보려고 찍는 자리
+        with contextlib.suppress(DRError, KeyError, TypeError):  # 읽지 못하면 아래에서 맞춘다
             now = dr.axe(self.udid, "displays")
             if self.in_posture(now) and now["activeScreen"]["orientation"] == ("portrait" if self.posture == "closed" else "landscape"):
                 return
+        try:
             dr._duo_set_axe(run, self.udid, self.posture)
-        except (DRError, KeyError, TypeError) as e:
-            raise Blocked(f"{POSTURES[self.posture][0]} 자세로 맞추지 못함: {e}") from e
+        except DRError:  # 화면 전환이 멈췄으면 완전히 닫았다 다시 한다. 앱을 켜기 전이라 결과에 끼어들지 않는다
+            try:
+                dr._axe_hinge(self.udid, 0, "primary")
+                dr._duo_set_axe(run, self.udid, self.posture)
+            except DRError as e:
+                raise Blocked(f"{POSTURES[self.posture][0]} 자세로 맞추지 못함: {e}") from e
 
     def in_posture(self, now: dict) -> bool:
         _, display, degrees = POSTURES[self.posture]

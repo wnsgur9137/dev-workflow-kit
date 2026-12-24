@@ -464,6 +464,20 @@ class Duo(Base):
         self.assertTrue((run / "runs/C1@open/after-2/final.png").exists())
         self.assertNotIn("스크린샷을 찍지 못함", out)
 
+    def test_start_posture_is_retried_once_but_fold_is_not(self):
+        real, fails = dr._duo_set_axe, [1]
+        def once(run, udid, posture):
+            if fails:
+                fails.pop()
+                raise vf.DRError("켜지지 않음")
+            real(run, udid, posture)
+        with mock.patch.object(dr, "_duo_set_axe", once):
+            self.assertEqual(self.verdict(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])[0], 0)
+        run = self.ready(FakeApp(["a", "x"]), FakeApp(["a"]), [self.folding("open", "closed")])
+        with mock.patch.object(dr, "_axe_hinge", side_effect=vf.DRError("멈춤")) as hinge, mock.patch.object(vf.Session, "app_was_stuck", lambda s: False):
+            self.assertEqual(self.cli("run", run)[0], 1)  # 두 번 잇달아 읽지 못해 멈춘다
+        self.assertEqual(hinge.call_count, 2)
+
     def test_posture_changed_from_outside_is_unknown(self):
         self.dev.drift = "tap"
         rc, out, _ = self.verdict(FakeApp(["x"]), FakeApp(["a"]), [claim(postures=["open"], scan=False)])
