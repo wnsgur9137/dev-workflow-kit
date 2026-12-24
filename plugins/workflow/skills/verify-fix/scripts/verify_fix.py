@@ -267,6 +267,9 @@ def code_hash(repo: str | Path) -> str:
 def code_begin(run: Path, repo: str, base: str | None, new: bool) -> dict:
     top = git(repo, "rev-parse", "--show-toplevel")
     rec = {"repo": top, "head": git(top, "rev-parse", "HEAD"), "code": code_hash(top)}
+    src = run / "before-src"
+    if src.exists():
+        raise DRError(f"수정 전 코드가 이미 있습니다: {src} — 새로 하려면 `rundir`부터", 2)
     if not new:
         if base:
             rec["base"] = git(top, "rev-parse", "--verify", f"{base}^{{commit}}")
@@ -279,9 +282,6 @@ def code_begin(run: Path, repo: str, base: str | None, new: bool) -> dict:
         same = not git(top, "diff", "--name-only", rec["base"], "HEAD")
         if same and not dirty:
             raise DRError("수정 전과 지금 코드가 같습니다 — 확인할 변경이 없습니다(--base를 확인하세요)", 2)
-        src = run / "before-src"
-        if src.exists():
-            raise DRError(f"수정 전 코드가 이미 있습니다: {src}", 2)
         rec["before_src"] = str(src)
     write_json(run / "code.json", rec)  # 꺼내다 멈춰도 finish가 어느 저장소의 worktree인지 알 수 있게 먼저 적는다
     if not new:
@@ -313,6 +313,9 @@ def app_info(app: Path) -> dict:
 
 
 def app_add(run: Path, side: str, src: Path) -> dict:
+    code = read_json(run / "code.json")
+    if side == "after" and not code:
+        raise DRError("빌드한 코드의 기록이 없습니다 — 먼저 `code`", 2)
     src = src.expanduser().resolve()
     info = app_info(src)
     dest = run / "apps" / side
@@ -327,7 +330,7 @@ def app_add(run: Path, side: str, src: Path) -> dict:
         shutil.rmtree(dest)
         raise DRError("수정 전 앱과 수정 후 앱이 똑같습니다 — 수정이 앱에 들어가지 않았습니다(scheme·빌드 폴더를 확인하세요)")
     if side == "after":
-        info["code"] = (read_json(run / "code.json") or {}).get("code")
+        info["code"] = code["code"]
     apps[side] = info
     write_json(run / "apps.json", apps)
     return info
@@ -559,10 +562,37 @@ def _ys(els: list[dict]) -> dict[tuple, float]:
 
 
 def shift(a: list[dict], b: list[dict]) -> float | None:
-    """두 화면에 함께 있는 요소가 움직인 거리. None이면 움직인 요소가 겹치지 않아, 이어진 화면인지 알 수 없다."""
+    """민 뒤 내용이 움직인 거리. 두 화면이 이어졌다고 할 수 없으면 None.
+    함께 있는 요소가 움직였어도 새 요소가 앞 화면에서 이미 보였어야 할 자리에 있으면, 제목만 접히고 줄은 건너뛴 것이다."""
     ya, yb = _ys(a), _ys(b)
-    moved = Counter(round(yb[k] - ya[k]) for k in ya.keys() & yb.keys() if abs(yb[k] - ya[k]) > 1)
-    return moved.most_common(1)[0][0] if moved else None
+    both = ya.keys() & yb.keys()
+    moved = Counter(round(yb[k] - ya[k]) for k in both if abs(yb[k] - ya[k]) > 1)
+    old = [y for k, y in ya.items() if k not in both or abs(yb[k] - y) > 1]
+    for by in sorted(moved, key=lambda d: (-moved[d], -abs(d))):  # 접히는 제목과 줄이 따로 움직일 수 있어 거리마다 본다
+        new = [y - by for k, y in yb.items() if k not in both]
+        inside = [y for y in new if (y < max(old) - 2 if by < 0 else y > min(old) + 2)]
+        if len(inside) * 2 <= len(new):
+            return by
+    return None
+
+
+def only_vanished(a: list[dict], b: list[dict]) -> bool:
+    """움직이지 않고 무언가 사라지기만 했는지(저절로 닫히는 알림 등)."""
+    had = {(_key(e), round(e["frame"][1])) for e in a}
+    return all((_key(e), round(e["frame"][1])) in had for e in b)
+
+
+def short_list(page: list[dict], moving: list[list[dict]]) -> bool:
+    """밀어도 그대로인 화면이 '목록이 짧아서'인지. moving은 같은 조작으로 돈, 스크롤된 화면들이다. 거기서 늘 제자리인 것
+    (제목·탭 막대)을 뺀 내용의 아래에 한 줄 넘게 빈 자리가 있어야 한다. 스크롤이 막힌 긴 목록은 아래까지 차 있다."""
+    app = next((e["frame"] for e in page if e["type"] == "Application"), None)
+    if not app or not moving:
+        return False
+    fixed = set.intersection(*({(_key(e), round(e["frame"][1])) for e in p} for p in moving))
+    bars = [e for e in page if (_key(e), round(e["frame"][1])) in fixed]
+    rows = [e for e in page if e not in bars and 0 < e["frame"][3] < app[3] / 2]
+    floor = min([e["frame"][1] for e in bars if e["frame"][1] > app[3] * 0.7], default=app[3])
+    return max((e["frame"][1] + e["frame"][3] for e in rows), default=0) + 60 <= floor
 
 
 def count_rows(t, pages: list[list[dict]]) -> int | None:
@@ -681,6 +711,17 @@ class Session:
             if clock() - start >= FROZEN_WAIT:
                 raise Frozen()
             sleep(0.5)
+
+    def app_was_stuck(self) -> bool:
+        """앱이 멈추면 AXe가 빈 화면 대신 시간 초과를 내기도 한다(2026-12-24 실측). 앱을 끄자 홈 화면이 바로 읽히면 앱 탓이고,
+        그래도 못 읽거나 느리면 시뮬레이터 탓이다."""
+        try:
+            dr.simctl("terminate", self.udid, self.app["bundle"], check=False)
+            sleep(1)
+            start = clock()
+            return bool(dr.ui_elements(self.udid)) and clock() - start < 10
+        except DRError:
+            return False
 
     def settle(self, hold: float = 0.8, limit: float = 8) -> list[dict]:
         start = since = clock()
@@ -893,8 +934,7 @@ class Session:
     # 확인
 
     def scan(self, claim: dict) -> dict:
-        """맨 위로 올린 뒤 끝까지 내리면서 매번 읽는다. 화면 밖 항목은 목록에 거의 나오지 않기 때문이다.
-        moved는 밀었을 때 내용이 움직였는지, spill은 화면 아래에 요소가 더 있는지다."""
+        """맨 위로 올린 뒤 끝까지 내리면서 매번 읽는다. 화면 밖 항목은 목록에 거의 나오지 않기 때문이다."""
         on, inside = claim["on_screen"], claim.get("scroll_inside")
 
         def keep(els):
@@ -903,41 +943,58 @@ class Session:
             return els
 
         pages = [keep(self.settle())]
-        got = {"pages": pages, "top": 0, "ended": True, "why": "", "moved": False, "spill": False}
+        got = {"pages": pages, "top": 0, "ended": True, "why": "", "moved": False}
         if not scans(claim):
             return got
-        for direction in ("up", "down"):
-            got["top"], sure = len(pages) - 1, direction == "up"
+
+        def stop(why):
+            got.update(ended=False, why=why)
+            return got
+
+        def sweep(direction, once=False) -> tuple[bool, str]:
+            """(움직였는지, 멈춘 까닭). once면 한 번 움직이고 돌아온다."""
+            moved = sure = False
             for _ in range(MAX_PAGES):
                 cur = keep(self.page(direction, inside, pages[-1]))
                 if dr._look(cur) == dr._look(pages[-1]):
-                    if sure:
-                        break
+                    if sure or direction == "up":
+                        return moved, ""
                     sure = True  # 다음 쪽을 늦게 불러오는 목록일 수 있어 끝에서 한 번 더 밀어 본다
                     sleep(1)
                     continue
-                by = shift(pages[-1], cur)
-                got["moved"] = got["moved"] or by is not None
+                sure = False
+                by, gone = shift(pages[-1], cur), only_vanished(pages[-1], cur)
                 pages.append(cur)
-                if direction == "down":
-                    sure = False
-                    if by is None:
-                        got.update(ended=False, why="한 번에 너무 많이 넘어가 건너뛴 곳이 있을 수 있음")
-                        return got
-            else:
-                got.update(ended=False, why="끝까지 내리지 못함")
-                return got
-        app = next((e["frame"] for e in pages[-1] if e["type"] == "Application"), [0, 0, 0, 0])
-        got["spill"] = any(e["frame"][1] + e["frame"][3] / 2 > app[3] for e in pages[-1])
-        return got
+                if by is not None:
+                    moved = True
+                    if once:
+                        return True, ""
+                elif not gone and direction == "down":
+                    return moved, "한 번에 너무 많이 넘어가 건너뛴 곳이 있을 수 있음"
+            return moved, "끝까지 내리지 못함"
+
+        up, why = sweep("up")
+        if why:
+            return stop(why)
+        if not up:  # 이미 맨 위인지, 위로 올리는 손짓만 듣지 않는지 내려 보고 되돌아가는지로 가린다
+            down, why = sweep("down", once=True)
+            if why or not down:
+                return stop(why) if why else got
+            got["moved"] = True
+            up, why = sweep("up")
+            if why or not up:
+                return stop(why or "내려가지만 위로 올라가지 않아 맨 위를 보지 못함")
+        got["top"] = len(pages) - 1
+        down, why = sweep("down")
+        got["moved"] = True
+        return stop(why) if why else got
 
 
 def trust_end(claim: dict, visits: list[dict]) -> None:
-    """밀어도 그대로면 '다 보았다'인지 '미는 자리가 목록이 아니다'인지 알 수 없다. 같은 조작으로 돈 다른 화면이
-    움직였고 화면 아래에 남은 요소가 없을 때만 다 본 것으로 친다(수정 뒤 목록이 짧아진 경우)."""
-    works = any(v.get("moved") for v in visits)
+    """밀어도 그대로면 '다 보았다'인지 '미는 자리가 목록이 아니다'인지 알 수 없어, 목록이 짧다는 증거가 없으면 모름으로 둔다."""
+    moving = [p for v in visits if v.get("moved") for p in v["pages"]]
     for v in visits:
-        if v["state"] == "done" and scans(claim) and v["ended"] and not v["moved"] and (not works or v["spill"]):
+        if v["state"] == "done" and scans(claim) and v["ended"] and not v["moved"] and not short_list(v["pages"][-1], moving):
             v.update(ended=False, why="밀어도 화면이 움직이지 않음 — 스크롤이 없는 화면이면 scan: false, 일부만 스크롤되면 scroll_inside")
 
 
@@ -956,12 +1013,14 @@ def subprocess_input(cmd: list[str], text: str) -> subprocess.CompletedProcess:
 
 # Mac 클립보드의 모든 항목·형식을 글로 옮겼다가 되돌린다. 내용은 이 프로세스의 메모리에만 두고 파일이나 로그에 적지 않는다
 CLIP_SAVE = """ObjC.import("AppKit");
-const out = [], items = $.NSPasteboard.generalPasteboard.pasteboardItems;
+const out = [], pb = $.NSPasteboard.generalPasteboard, items = pb.pasteboardItems;
+if (items.isNil() || (items.count == 0 && pb.types.count > 0)) throw new Error("unreadable");
 for (let i = 0; i < items.count; i++) {
   const it = items.objectAtIndex(i), rec = [];
   for (let j = 0; j < it.types.count; j++) {
     const t = it.types.objectAtIndex(j), d = it.dataForType(t);
-    if (!d.isNil()) rec.push([t.js, d.base64EncodedStringWithOptions(0).js]);
+    if (d.isNil()) throw new Error("unreadable");
+    rec.push([t.js, d.base64EncodedStringWithOptions(0).js]);
   }
   out.push(rec);
 }
@@ -970,9 +1029,11 @@ CLIP_RESTORE = """ObjC.import("AppKit");
 const raw = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
 const arg = JSON.parse($.NSString.alloc.initWithDataEncoding(raw, $.NSUTF8StringEncoding).js);
 const pb = $.NSPasteboard.generalPasteboard;
-let same = false;
+let same = false, got = "other";
 for (let i = 0; i < 15 && !same; i++) {
-  same = pb.stringForType("public.utf8-plain-text").js === arg.text;
+  const now = pb.stringForType("public.utf8-plain-text");
+  got = now.isNil() && pb.types.containsObject("public.utf8-plain-text") ? "unreadable" : "other";
+  same = !now.isNil() && now.js === arg.text;
   if (!same) $.NSThread.sleepForTimeInterval(0.2);
 }
 if (same) {
@@ -983,9 +1044,9 @@ if (same) {
     list.addObject(it);
   }
   pb.clearContents;
-  if (list.count) pb.writeObjects(list);
+  got = !list.count || pb.writeObjects(list) ? "restored" : "failed";
 }
-'ok'"""
+got"""
 
 
 def clip_save() -> list:
@@ -993,7 +1054,7 @@ def clip_save() -> list:
     try:
         return json.loads(cp.stdout)
     except ValueError as e:
-        raise Blocked("Mac 클립보드를 보관하지 못해 붙여넣지 않음") from e
+        raise Blocked("Mac 클립보드를 보관하지 못해 붙여넣지 않음 — 다른 글자를 복사한 뒤 다시 하거나, 터미널의 클립보드 접근을 허용하세요") from e
 
 
 def clip_restore(items: list, text: str) -> bool:
@@ -1002,12 +1063,12 @@ def clip_restore(items: list, text: str) -> bool:
         cp = subprocess_input(["osascript", "-l", "JavaScript", "-e", CLIP_RESTORE], json.dumps({"items": items, "text": text}))
     except Blocked:
         return False
-    return cp.stdout.strip() == "ok"
+    return cp.stdout.strip() in ("restored", "other")
 
 
 def visit(s: Session, claim: dict) -> dict:
     """앱을 새로 깔고 조작한 뒤 화면을 읽는다. 결과는 사실만 적고 판정은 verdict가 한다."""
-    seen = {"state": "done", "step": 0, "reason": "", "pages": [], "top": 0, "ended": True, "why": "", "moved": False, "spill": False, "shot": ""}
+    seen = {"state": "done", "step": 0, "reason": "", "pages": [], "top": 0, "ended": True, "why": "", "moved": False, "shot": ""}
     watch_at = crash_at(claim) if crash_claim(claim) else None
     step = 0
     try:
@@ -1037,6 +1098,8 @@ def visit(s: Session, claim: dict) -> dict:
     if seen["state"] != "done":
         seen["step"] = step
         seen["shot"] = s.shot("stopped")
+        if seen.get("unreadable") and s.app_was_stuck():
+            seen.update(state="frozen", reason="앱이 멈춤(앱을 끄니 화면이 다시 읽힘)", unreadable=False)
     seen["notes"] = s.notes
     return seen
 
@@ -1245,17 +1308,14 @@ def verdict(run: Path) -> tuple[str, str]:
         rows.append(f"| {c['id']} | {c['text'].replace('|', '/')} | {outcome_ko(c, got['before']) if 'before' in got else '-'} "
                     f"| {outcome_ko(c, got['after'])} | {MARK[level]} {text} |")
     total = overall(levels)
-    code, built, note = read_json(run / "code.json"), read_json(run / "apps.json", {})["after"].get("code"), []
-    if not code or not built:
-        note = ["> 참고: 앱을 빌드한 코드의 기록이 없어, 지금 코드의 결과인지는 확인하지 않았습니다.", ""]
-    else:
-        try:
-            changed = code_hash(code["repo"]) != built
-        except (DRError, OSError):
-            changed = True
-        if changed:
-            total = overall([total, WARN])
-            note = ["> ⚠️ **확인한 코드와 다름:** 빌드를 시작한 뒤 작업 폴더가 바뀌었습니다. 이 결과는 지금 코드의 결과가 아닙니다.", ""]
+    note = []
+    try:
+        changed = code_hash(read_json(run / "code.json")["repo"]) != read_json(run / "apps.json")["after"]["code"]
+    except (DRError, OSError, KeyError, TypeError):
+        changed = True
+    if changed:
+        total = overall([total, WARN])
+        note = ["> ⚠️ **확인한 코드와 다름:** 빌드를 시작한 뒤 작업 폴더가 바뀌었습니다. 이 결과는 지금 코드의 결과가 아닙니다.", ""]
     head = {OK: "✅ 모두 확인됨", WARN: "⚠️ 확인하지 못한 것이 있음", FAIL: "❌ 고쳐지지 않았거나 깨진 것이 있음"}[total]
     lines = [f"**결과: {head}**", "", "| 항목 | 확인한 내용 | 수정 전 | 수정 후 | 판정 |", "|---|---|---|---|---|", *rows, ""]
     lines += note
