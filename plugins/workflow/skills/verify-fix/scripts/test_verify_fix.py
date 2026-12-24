@@ -70,6 +70,7 @@ class FakeDevice:
         self.title_moves = False
         self.degrees = None   # Duo의 경첩 각도. None이면 보통 iPhone
         self.drift = None     # 이 명령 뒤에 밖에서 자세를 바꾼다
+        self.bars = True  # 스크롤 막대가 요소로 나오는지
         self.stride = 2  # 한 번에 넘어가는 줄 수. 0이면 미는 자리가 목록이 아닌 것
 
     def sleep(self, s):
@@ -146,6 +147,9 @@ class FakeDevice:
         if self.app.side is not None:
             at = lambda e, x: dict(e, frame=[x, *e["frame"][1:]])
             extra += [dict(el(id="side", type="Group"), frame=[250.0, 90.0, 150.0, 160.0]), dict(el(id="main", type="Group"), frame=[0.0, 90.0, 240.0, 160.0])]
+            n = len(self.app.side)
+            if self.bars:
+                extra += [dict(el("Vertical scroll bar, %d pages" % (-(-n // 3)), type="Slider", value=f"{round(100 * self.side_pos / max(1, n - 3))}%"), frame=[370.0, 90.0, 30.0, 160.0])] * 2
             extra += [at(el(f"옆 {r}", id=r, y=100 + 50 * i), 260.0) for i, r in enumerate(self.app.side[self.side_pos:self.side_pos + 3])]
         return [APP, el("목록", y=20)] + extra + [el(f"줄 {r}", id=r, y=100 + 50 * i) for i, r in enumerate(rows[self.pos:self.pos + 3])]
 
@@ -371,11 +375,16 @@ class EndToEnd(Base):
         apps = lambda **kw: (FakeApp(["x", *GOOD], side=side[:4]), FakeApp(GOOD, side=side, **kw))
         for inside in (None, "main"):  # 옆 목록의 맨 아래에 x가 남아 있다
             rc, out, _ = self.verdict(*apps(), [claim(scroll_inside=inside)])
-            self.assertEqual((rc, "밀지 않은 목록" in out), (3, True), out)
+            self.assertEqual((rc, "끝까지 보지 않은 목록" in out), (3, True), out)
         both = claim(scroll_inside=["main", "side"])
         self.assertEqual(self.verdict(*apps(), [both])[0], 1)
         self.assertEqual(self.verdict(*apps(side_stuck=True), [both])[0], 3)
         self.assertEqual(self.verdict(FakeApp(["x", *GOOD], side=side[:4]), FakeApp(GOOD, side=side[:4]), [both])[0], 0)
+        self.dev.bars = False  # 막대를 숨기면 화면이 작아(3줄) 보조 확인도 못 한다 — 모두 적어야 한다
+        self.assertEqual(self.verdict(*apps(), [both])[0], 1)
+        self.dev.bars = True
+        # 모두 적었는데 한쪽이 짧은 목록이다
+        self.assertEqual(self.verdict(FakeApp(["x", *GOOD], side=["m1"]), FakeApp(GOOD, side=["m1"]), [both])[0], 0)
         # 아래까지 차지 않는 옆 메뉴는 막지 않는다
         self.assertEqual(self.verdict(FakeApp(["x", *GOOD], side=["m1"]), FakeApp(GOOD, side=["m1"]), [claim()])[0], 0)
 
@@ -597,6 +606,41 @@ class Device(Base):
             return dict(el(label, y=y, **kw), frame=[0.0, float(y), 402.0, float(h)])
         return [dict(APP, frame=[0.0, 0.0, 402.0, 874.0]), at("목록", 60, 30), at("탭", 800, 50, type="Button")] + [
             at(r, y + h * i, h) for i, r in enumerate(rows)] + list(extra)
+
+    def test_unfinished_bar(self):
+        def bar(n, at, x=370.0, y=60.0, h=750.0):
+            return dict(el(f"Vertical scroll bar, {n} pages", type="Slider", value=f"{at}%"), frame=[x, y, 30.0, h])
+        moved = [[bar(3, a)] for a in (0, 50, 100)]
+        self.assertIsNone(vf.unfinished_bar(moved))
+        self.assertIsNone(vf.unfinished_bar([[bar(3, 0)], [bar(3, 50, y=20.0, h=790.0)], [bar(3, 100, y=20.0, h=790.0)]]))  # 제목이 접힘
+        self.assertIsNone(vf.unfinished_bar([p + [bar(1, 0, 160.0)] for p in moved]))
+        self.assertTrue(vf.unfinished_bar([p + [bar(4, 0, 160.0)] for p in moved]))
+        self.assertTrue(vf.unfinished_bar([[bar(3, a, h=380.0), bar(3, 0, y=450.0, h=360.0)] for a in (0, 50, 100)]))  # 위아래
+        self.assertEqual(vf.scroll_bars([dict(bar(0, 0), frame=[0.0] * 4), el("Volume", type="Slider", value="30%")]), [])
+
+    def test_hidden_bar_fallback(self):
+        """막대를 숨긴 옆 목록. 줄은 (왼쪽 0~150), 민 목록은 160~402."""
+        def page(pitch, h=20.0, bottom=874, extra=(), **kw):
+            return [dict(APP, frame=[0.0, 0.0, 402.0, 874.0])] + [dict(el(f"s{i}", **kw), frame=[0.0, 100.0 + pitch * i, 150.0, h])
+                                                                  for i in range(40) if 100 + pitch * i < bottom] + list(extra)
+        spans = [(160.0, 402.0)]
+        for pitch in (44, 72, 82, 100):
+            self.assertTrue(vf.unseen_list([page(pitch)] * 3, spans), pitch)
+        self.assertTrue(vf.unseen_list([page(44), [dict(e, value="새로") if e["label"] == "s16" else e for e in page(44)]], spans))
+        wide = dict(el("장바구니"), frame=[0.0, 774.0, 402.0, 100.0])
+        self.assertTrue(vf.unseen_list([page(44, bottom=774, extra=[wide])] * 3, spans))
+        self.assertIsNone(vf.unseen_list([page(44, bottom=400)] * 3, spans))
+        floating = [dict(el(n), frame=[x, y, 40.0, 40.0]) for n, x, y in (("재생", 340.0, 700.0), ("글쓰기", 340.0, 750.0), ("검색", 320.0, 810.0))]
+        self.assertIsNone(vf.unseen_list([page(44, bottom=0, extra=floating)] * 3, [(0.0, 120.0)]))
+
+    def test_stacked_lists_are_counted_once(self):
+        def part(i, rows):
+            page = [APP, *[el(r, id=r, y=y) for r, y in rows]]
+            return {"pages": [page], "top": 0, "box": [[0.0, 0.0, 400.0, 150.0], [0.0, 150.0, 400.0, 100.0]][i]}
+        rows = [("a", 20.0), ("x", 60.0), ("b", 200.0)]
+        self.assertEqual(vf.count_in({"id": "x"}, [part(0, rows), part(1, rows)]), 1)
+        self.assertIsNone(vf.count_in({"id": "x"}, [part(0, rows), dict(part(1, rows), box=[0.0, 0.0, 400.0, 250.0])]))
+        self.assertIsNone(vf.count_in({"id": "x"}, [part(0, rows), dict(part(1, rows), box=None)]))
 
     def test_short_list_needs_room_below(self):
         ten, S = [f"r{i}" for i in range(20)], self.screen
