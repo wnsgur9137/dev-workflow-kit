@@ -542,7 +542,7 @@ class Device(Base):
         # 바깥 목록 안에 든 목록
         self.assertTrue(vf.unfinished_bar([[app, bar(3, a), bar(3, 0, y=300.0, h=300.0)] for a in (0, 50, 100)]))
         # 화면 밖의 막대, 쉼표가 있는 쪽수
-        self.assertIsNone(vf.unfinished_bar([[app, bar(3, 0, x=900.0)]]))
+        self.assertIsNone(vf.unfinished_bar([[app, bar(3, 0, x=774.0)]]))
         duo = dict(APP, frame=[0.0, 0.0, 669.0, 951.0])  # 펼친 Duo의 앱 크기는 뒤바뀌어 온다
         self.assertTrue(vf.unfinished_bar([[duo, bar(3, 0, x=900.0)]]))
         self.assertTrue(vf.unfinished_bar([[app, bar("1,024", 0)]]))
@@ -550,6 +550,11 @@ class Device(Base):
         menu = [dict(el(f"m{i}"), frame=[0.0, 100.0 + 44 * i, 140.0, 44.0]) for i in range(17)]
         self.assertIsNone(vf.unseen_list([[app, bar(1, 0, x=120.0, y=100.0, h=774.0), *menu]] * 3, [(160.0, 402.0)]))
         self.assertTrue(vf.unseen_list([[app, bar(3, 100, y=100.0, h=774.0), *menu]] * 3, [(160.0, 402.0)]))
+        # 글자 폭만큼만 잡히는 줄은 막대에 닿지 않는다. 짧다고 확인한 목록이면 막지 않는다
+        narrow = [dict(e, frame=[0.0, e["frame"][1], 60.0, 44.0]) for e in menu]
+        page = [app, bar(1, 0, x=120.0, y=100.0, h=774.0), *narrow]
+        self.assertTrue(vf.unseen_list([page] * 3, [(160.0, 402.0)]))
+        self.assertIsNone(vf.unseen_list([page] * 3, [(160.0, 402.0)], [[0.0, 100.0, 150.0, 774.0]]))
         # 사이에 낀 다른 목록의 막대로도 가려지지 않는다
         self.assertTrue(vf.unseen_list([[app, bar(1, 0, x=330.0, y=100.0, h=774.0), *menu]] * 3, [(400.0, 800.0)]))
 
@@ -591,6 +596,7 @@ class Device(Base):
         self.assertEqual(count(x(0.0, 200.0)), 1)
         self.assertEqual(count(x(0.0, 200.0), x(198.0, 300.0, w=204.0)), 2)  # 목록보다 조금 넓은 줄
         self.assertEqual(count(x(0.0, 200.0), x(200.0, 400.0, h=320.0)), 2)  # 온전히 보이는 적이 없는 큰 카드
+        self.assertIsNone(count(x(15.0, 200.0, w=370.0)))                    # 두 목록에 걸쳐 떠 있는 버튼
         self.assertEqual(count(x(0.0, 480.0)), 1)                            # 가장자리에 잘린 줄
         self.assertIsNone(count(x(0.0, 200.0), x(0.0, 40.0, w=400.0)))       # 목록 밖의 머리말
 
